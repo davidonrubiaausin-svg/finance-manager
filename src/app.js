@@ -1855,11 +1855,23 @@ export function initPatrimonioApp(mountNode) {
 
   render();
 
-  if (typeof window !== 'undefined' && typeof fetch === 'function') {
-    syncOfficialFx12Cet();
-    scheduleDaily12CetFx();
-    syncBitcoinHourlySpot();
-    scheduleHourlyBtcSync();
+  if (typeof window !== 'undefined') {
+    loadGdriveConfig();
+
+    if (typeof fetch === 'function') {
+      syncOfficialFx12Cet();
+      scheduleDaily12CetFx();
+      syncBitcoinHourlySpot();
+      scheduleHourlyBtcSync();
+    }
+
+    const isSecurePwaOrigin =
+      window.location.protocol === 'https:' ||
+      (window.location.protocol === 'http:' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'));
+    if (isSecurePwaOrigin && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    }
   }
 
   return store;
