@@ -1,0 +1,1015 @@
+// Motor de finanzas cuantitativas: Valoración Patrimonial, TWR, TIR (XIRR), Max Drawdown, Base 100 (>= 01/01/2027) y Rentas Netas
+import { convertCurrency } from './formatters.js';
+
+export const BENCHMARK_START_FLOOR = '2027-01-01';
+
+/**
+ * Calcula métricas detalladas de la cartera de Acciones.
+ * Excluye explícitamente dividendos y primas de opciones.
+ */
+export function computeEquitiesMetrics(equities = [], displayCurrency = 'EUR', usdToEur = 0.92) {
+  let totalMarketEur = 0;
+  let totalCostEur = 0;
+  let totalRealizedEur = 0;
+
+  const enriched = equities.map((item) => {
+    const shares = Number(item.shares) || 0;
+    const avgPrice = Number(item.avgPrice) || 0;
+    const hasOfficialPrice = item.currentPrice !== null && item.currentPrice !== undefined && Number(item.currentPrice) > 0 && item.quoteStatus !== 'PENDING';
+    const currentPrice = hasOfficialPrice ? Number(item.currentPrice) : avgPrice;
+    const cur = (item.currency || 'EUR').toUpperCase();
+
+    const costLocal = shares * avgPrice;
+    const marketLocal = shares * currentPrice;
+    const unrealizedLocal = marketLocal - costLocal;
+    const realizedLocal = Number(item.realizedPnlLocal) || 0;
+    const unrealizedPct = costLocal > 0 ? (unrealizedLocal / costLocal) * 100 : 0;
+    // Rentabilidad total excluyendo dividendos y opciones
+    const totalReturnExclIncomeLocal = unrealizedLocal + realizedLocal;
+    const totalReturnExclIncomePct = costLocal > 0 ? (totalReturnExclIncomeLocal / costLocal) * 100 : 0;
+
+    const marketEur = convertCurrency(marketLocal, cur, 'EUR', usdToEur);
+    const costEur = convertCurrency(costLocal, cur, 'EUR', usdToEur);
+    const unrealizedEur = marketEur - costEur;
+    const realizedEur = convertCurrency(realizedLocal, cur, 'EUR', usdToEur);
+
+    const marketDisplay = convertCurrency(marketLocal, cur, displayCurrency, usdToEur);
+    const costDisplay = convertCurrency(costLocal, cur, displayCurrency, usdToEur);
+    const unrealizedDisplay = marketDisplay - costDisplay;
+    const totalReturnDisplay = unrealizedDisplay + convertCurrency(realizedLocal, cur, displayCurrency, usdToEur);
+
+    totalMarketEur += marketEur;
+    totalCostEur += costEur;
+    totalRealizedEur += realizedEur;
+
+    return {
+      ...item,
+      costLocal,
+      marketLocal,
+      unrealizedLocal,
+      unrealizedPct,
+      totalReturnExclIncomeLocal,
+      totalReturnExclIncomePct,
+      marketEur,
+      costEur,
+      unrealizedEur,
+      marketDisplay,
+      costDisplay,
+      unrealizedDisplay,
+      totalReturnDisplay,
+      weightEquitiesPct: 0,
+      weightPortfolioPct: 0
+    };
+  });
+
+  enriched.forEach((pos) => {
+    pos.weightEquitiesPct = totalMarketEur > 0 ? (pos.marketEur / totalMarketEur) * 100 : 0;
+  });
+
+  // Concentración Top 5 e índice Herfindahl-Hirschman (HHI)
+  const sorted = [...enriched].sort((a, b) => b.marketEur - a.marketEur);
+  const top5 = sorted.slice(0, 5);
+  const top5WeightPct = top5.reduce((acc, p) => acc + p.weightEquitiesPct, 0);
+  const hhi = enriched.reduce((acc, p) => acc + Math.pow(p.weightEquitiesPct / 100, 2), 0);
+
+  // Exposición sectorial
+  const sectorMap = new Map();
+  sorted.forEach((p) => {
+    const sec = p.sector || 'Otros';
+    const prev = sectorMap.get(sec) || { sector: sec, valueEur: 0, valueDisplay: 0, tickers: [] };
+    prev.valueEur += p.marketEur;
+    prev.valueDisplay += p.marketDisplay;
+    prev.tickers.push(p.ticker);
+    sectorMap.set(sec, prev);
+  });
+  const sectors = Array.from(sectorMap.values())
+    .map((s) => ({
+      ...s,
+      weightPct: totalMarketEur > 0 ? (s.valueEur / totalMarketEur) * 100 : 0
+    }))
+    .sort((a, b) => b.valueEur - a.valueEur);
+
+  const totalMarketDisplay = convertCurrency(totalMarketEur, 'EUR', displayCurrency, usdToEur);
+  const totalCostDisplay = convertCurrency(totalCostEur, 'EUR', displayCurrency, usdToEur);
+  const totalUnrealizedEur = totalMarketEur - totalCostEur;
+  const totalUnrealizedDisplay = totalMarketDisplay - totalCostDisplay;
+  const totalUnrealizedPct = totalCostEur > 0 ? (totalUnrealizedEur / totalCostEur) * 100 : 0;
+  const totalReturnExclEur = totalUnrealizedEur + totalRealizedEur;
+  const totalReturnExclPct = totalCostEur > 0 ? (totalReturnExclEur / totalCostEur) * 100 : 0;
+
+  return {
+    positions: enriched,
+    sortedPositions: sorted,
+    top5,
+    top5WeightPct,
+    restWeightPct: Math.max(0, 100 - top5WeightPct),
+    hhi,
+    sectors,
+    totalMarketEur,
+    totalCostEur,
+    totalUnrealizedEur,
+    totalUnrealizedPct,
+    totalReturnExclEur,
+    totalReturnExclPct,
+    totalMarketDisplay,
+    totalCostDisplay,
+    totalUnrealizedDisplay
+  };
+}
+
+/**
+ * Calcula métricas de Bitcoin por coste medio ponderado (WAC) con soporte multidivisa en lotes.
+ */
+export function computeBitcoinMetrics(bitcoinState = {}, displayCurrency = 'EUR', usdToEur = 0.92421) {
+  const spotEur = Number(bitcoinState.spotEur) || 44945.77;
+  const spotDisplay = convertCurrency(spotEur, 'EUR', displayCurrency, usdToEur);
+  const txs = [...(bitcoinState.transactions || [])];
+
+  // Ordenar cronológicamente (anteriores a 2027 primero)
+  const ordered = [...txs].sort((a, b) => {
+    const da = a.pre2027 || !a.date ? '2026-00-00' : a.date;
+    const db = b.pre2027 || !b.date ? '2026-00-00' : b.date;
+    return da.localeCompare(db);
+  });
+
+  let runningBtc = 0;
+  let runningCostEur = 0;
+  let realizedPnlEur = 0;
+  const byCurrencyBoughtEur = { EUR: 0, USD: 0 };
+
+  const enrichedTxs = ordered.map((tx) => {
+    const qty = Math.max(0, Number(tx.amountBtc) || 0);
+    const price = Math.max(0, Number(tx.unitPrice) || 0);
+    const fee = Math.max(0, Number(tx.fee) || 0);
+    const cur = (tx.currency || 'EUR').toUpperCase();
+    const rate = cur === 'USD' ? (Number(tx.fxToEur) || usdToEur) : 1;
+
+    const grossLocal = qty * price;
+    const grossEur = cur === 'EUR' ? grossLocal : grossLocal * rate;
+    const feeEur = cur === 'EUR' ? fee : fee * rate;
+
+    let txRealizedEur = 0;
+    if ((tx.type || 'BUY').toUpperCase() === 'SELL') {
+      const avgBeforeEur = runningBtc > 0 ? runningCostEur / runningBtc : 0;
+      const soldQty = Math.min(qty, runningBtc);
+      const proceedsEur = grossEur - feeEur;
+      const costBasisSold = soldQty * avgBeforeEur;
+      txRealizedEur = proceedsEur - costBasisSold;
+      realizedPnlEur += txRealizedEur;
+      runningBtc = Math.max(0, runningBtc - soldQty);
+      runningCostEur = Math.max(0, runningCostEur - costBasisSold);
+    } else {
+      runningBtc += qty;
+      runningCostEur += grossEur + feeEur;
+      byCurrencyBoughtEur[cur] = (byCurrencyBoughtEur[cur] || 0) + (grossEur + feeEur);
+    }
+
+    const currentValueEur = qty * spotEur;
+    return {
+      ...tx,
+      grossLocal,
+      grossEur,
+      feeEur,
+      txRealizedEur,
+      runningBtcAfter: runningBtc,
+      avgCostAfterEur: runningBtc > 0 ? runningCostEur / runningBtc : 0,
+      currentValueDisplay: convertCurrency(currentValueEur, 'EUR', displayCurrency, usdToEur),
+      grossDisplay: convertCurrency(grossEur, 'EUR', displayCurrency, usdToEur)
+    };
+  });
+
+  const avgBuyPriceEur = runningBtc > 0 ? runningCostEur / runningBtc : 0;
+  const avgBuyPriceDisplay = convertCurrency(avgBuyPriceEur, 'EUR', displayCurrency, usdToEur);
+  const currentValueEur = runningBtc * spotEur;
+  const currentValueDisplay = convertCurrency(currentValueEur, 'EUR', displayCurrency, usdToEur);
+  const unrealizedPnlEur = currentValueEur - runningCostEur;
+  const unrealizedPnlDisplay = convertCurrency(unrealizedPnlEur, 'EUR', displayCurrency, usdToEur);
+  const unrealizedPct = runningCostEur > 0 ? (unrealizedPnlEur / runningCostEur) * 100 : 0;
+  const totalPnlEur = unrealizedPnlEur + realizedPnlEur;
+  const totalPnlDisplay = convertCurrency(totalPnlEur, 'EUR', displayCurrency, usdToEur);
+
+  // Divisa predominante de compra
+  const dominantBuyCurrency = (byCurrencyBoughtEur.USD || 0) > (byCurrencyBoughtEur.EUR || 0) ? 'USD' : 'EUR';
+
+  return {
+    totalBtc: runningBtc,
+    spotEur,
+    spotDisplay,
+    costBasisEur: runningCostEur,
+    costBasisDisplay: convertCurrency(runningCostEur, 'EUR', displayCurrency, usdToEur),
+    avgBuyPriceEur,
+    avgBuyPriceDisplay,
+    currentValueEur,
+    currentValueDisplay,
+    unrealizedPnlEur,
+    unrealizedPnlDisplay,
+    unrealizedPct,
+    realizedPnlEur,
+    realizedPnlDisplay: convertCurrency(realizedPnlEur, 'EUR', displayCurrency, usdToEur),
+    totalPnlEur,
+    totalPnlDisplay,
+    byCurrencyBoughtEur,
+    dominantBuyCurrency,
+    transactions: enrichedTxs
+  };
+}
+
+/**
+ * Calcula métricas de Liquidez (efectivo manual, independiente de opciones).
+ */
+export function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', usdToEur = 0.92) {
+  let totalEur = 0;
+  let weightedApyNumerator = 0;
+  const byCurrencyEur = {};
+  const byBrokerEur = {};
+
+  const enriched = accounts.map((acc) => {
+    const bal = Number(acc.balance) || 0;
+    const cur = (acc.currency || 'EUR').toUpperCase();
+    const apy = Number(acc.apy) || 0;
+    const valEur = convertCurrency(bal, cur, 'EUR', usdToEur);
+    const valDisplay = convertCurrency(bal, cur, displayCurrency, usdToEur);
+
+    totalEur += valEur;
+    weightedApyNumerator += valEur * apy;
+    byCurrencyEur[cur] = (byCurrencyEur[cur] || 0) + valEur;
+    const br = acc.broker || 'Otros';
+    byBrokerEur[br] = (byBrokerEur[br] || 0) + valEur;
+
+    return {
+      ...acc,
+      valueEur: valEur,
+      valueDisplay: valDisplay,
+      weightLiquidityPct: 0
+    };
+  });
+
+  enriched.forEach((a) => {
+    a.weightLiquidityPct = totalEur > 0 ? (a.valueEur / totalEur) * 100 : 0;
+  });
+
+  return {
+    accounts: enriched,
+    totalEur,
+    totalDisplay: convertCurrency(totalEur, 'EUR', displayCurrency, usdToEur),
+    weightedApy: totalEur > 0 ? weightedApyNumerator / totalEur : 0,
+    byCurrencyEur,
+    byBrokerEur
+  };
+}
+
+/**
+ * Calcula el Patrimonio Neto Total (Acciones + Bitcoin + Liquidez) y las distribuciones unificadas.
+ * REGLA ESTRICTA: NO suma las rentas generadas por dividendos ni primas de opciones.
+ */
+export function computeGlobalPortfolio(state) {
+  const displayCurrency = state.meta?.displayCurrency || 'EUR';
+  const usdToEur = Number(state.meta?.usdToEur) || 0.92;
+
+  const eq = computeEquitiesMetrics(state.equities, displayCurrency, usdToEur);
+  const btc = computeBitcoinMetrics(state.bitcoin, displayCurrency, usdToEur);
+  const liq = computeLiquidityMetrics(state.liquidity, displayCurrency, usdToEur);
+
+  const netWorthEur = eq.totalMarketEur + btc.currentValueEur + liq.totalEur;
+  const netWorthDisplay = convertCurrency(netWorthEur, 'EUR', displayCurrency, usdToEur);
+
+  eq.positions.forEach((p) => {
+    p.weightPortfolioPct = netWorthEur > 0 ? (p.marketEur / netWorthEur) * 100 : 0;
+  });
+  eq.sortedPositions.forEach((p) => {
+    p.weightPortfolioPct = netWorthEur > 0 ? (p.marketEur / netWorthEur) * 100 : 0;
+  });
+
+  const eqWeightPct = netWorthEur > 0 ? (eq.totalMarketEur / netWorthEur) * 100 : 0;
+  const btcWeightPct = netWorthEur > 0 ? (btc.currentValueEur / netWorthEur) * 100 : 0;
+  const liqWeightPct = netWorthEur > 0 ? (liq.totalEur / netWorthEur) * 100 : 0;
+
+  // 1) Distribución por Clase de Activo (tonos institucionales sincronizados con las pestañas archivador)
+  const byAssetClass = [
+    { key: 'Acciones', label: 'Acciones', valueEur: eq.totalMarketEur, valueDisplay: eq.totalMarketDisplay, pct: eqWeightPct, group: 'Acciones', color: '#2A628F' },
+    { key: 'Bitcoin', label: 'Bitcoin', valueEur: btc.currentValueEur, valueDisplay: btc.currentValueDisplay, pct: btcWeightPct, group: 'Bitcoin', color: '#B37424' },
+    { key: 'Liquidez', label: 'Liquidez', valueEur: liq.totalEur, valueDisplay: liq.totalDisplay, pct: liqWeightPct, group: 'Liquidez', color: '#216E5D' }
+  ];
+
+  // 2) Exposición por Divisa (según divisa subyacente de cada activo; BTC se clasifica en USD o divisa de adquisición/mercado; aquí desglosamos por divisa original de los lotes/cuentas/acciones)
+  const currencyBucketsEur = { EUR: 0, USD: 0 };
+  eq.positions.forEach((p) => {
+    const c = (p.currency || 'EUR').toUpperCase();
+    currencyBucketsEur[c] = (currencyBucketsEur[c] || 0) + p.marketEur;
+  });
+  // Para Bitcoin repartimos proporcionalmente a la divisa en que fue comprado (o EUR si no hay compras)
+  const totalBoughtBtcCost = (btc.byCurrencyBoughtEur.EUR || 0) + (btc.byCurrencyBoughtEur.USD || 0);
+  if (totalBoughtBtcCost > 0) {
+    const eurShare = (btc.byCurrencyBoughtEur.EUR || 0) / totalBoughtBtcCost;
+    const usdShare = (btc.byCurrencyBoughtEur.USD || 0) / totalBoughtBtcCost;
+    currencyBucketsEur.EUR += btc.currentValueEur * eurShare;
+    currencyBucketsEur.USD += btc.currentValueEur * usdShare;
+  } else {
+    currencyBucketsEur.EUR += btc.currentValueEur;
+  }
+  liq.accounts.forEach((a) => {
+    const c = (a.currency || 'EUR').toUpperCase();
+    currencyBucketsEur[c] = (currencyBucketsEur[c] || 0) + a.valueEur;
+  });
+
+  const byCurrency = Object.entries(currencyBucketsEur)
+    .filter(([, v]) => v > 0.01)
+    .map(([cur, vEur]) => ({
+      key: cur,
+      label: cur === 'EUR' ? 'Euro (EUR)' : cur === 'USD' ? 'Dólar estadounidense (USD)' : cur,
+      valueEur: vEur,
+      valueDisplay: convertCurrency(vEur, 'EUR', displayCurrency, usdToEur),
+      pct: netWorthEur > 0 ? (vEur / netWorthEur) * 100 : 0
+    }))
+    .sort((a, b) => b.valueEur - a.valueEur);
+
+  // 3) Distribución por Posición Individual
+  const byPosition = [
+    ...eq.sortedPositions.map((p) => ({
+      key: p.ticker,
+      label: `${p.ticker} (${p.name})`,
+      shortLabel: p.ticker,
+      category: 'Acciones',
+      valueEur: p.marketEur,
+      valueDisplay: p.marketDisplay,
+      pct: netWorthEur > 0 ? (p.marketEur / netWorthEur) * 100 : 0
+    })),
+    ...(btc.currentValueEur > 0
+      ? [{
+          key: 'BTC',
+          label: 'Bitcoin (BTC)',
+          shortLabel: 'BTC',
+          category: 'Bitcoin',
+          valueEur: btc.currentValueEur,
+          valueDisplay: btc.currentValueDisplay,
+          pct: btcWeightPct
+        }]
+      : []),
+    ...liq.accounts.map((a) => ({
+      key: `CASH:${a.id}`,
+      label: `Liquidez · ${a.broker} (${a.currency})`,
+      shortLabel: `${a.broker} ${a.currency}`,
+      category: 'Liquidez',
+      valueEur: a.valueEur,
+      valueDisplay: a.valueDisplay,
+      pct: netWorthEur > 0 ? (a.valueEur / netWorthEur) * 100 : 0
+    }))
+  ].sort((a, b) => b.valueEur - a.valueEur);
+
+  return {
+    netWorthEur,
+    netWorthDisplay,
+    equities: eq,
+    bitcoin: btc,
+    liquidity: liq,
+    weights: {
+      equitiesPct: eqWeightPct,
+      bitcoinPct: btcWeightPct,
+      liquidityPct: liqWeightPct
+    },
+    distributions: {
+      assetClass: byAssetClass,
+      currency: byCurrency,
+      position: byPosition
+    }
+  };
+}
+
+/**
+ * Filtra y re-normaliza a Base 100 una serie temporal asegurando que SIEMPRE arranque >= 01/01/2027.
+ * Soporta rangos: '1M', '3M', 'YTD', '1A', '3A', '5A', 'ALL'
+ */
+export function filterAndNormalizeSeries(rawSeries = [], range = 'YTD', horizonMode = '2027') {
+  const valid = rawSeries
+    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (valid.length === 0) return { points: [], clampedToFloor: true, startDate: BENCHMARK_START_FLOOR, endDate: BENCHMARK_START_FLOOR };
+
+  // Si horizonMode === '2027', acotamos el extremo final al primer ejercicio (hasta dic 2027) salvo que el usuario elija vista multianual 5Y
+  const horizonCap = horizonMode === '2027' ? '2027-12-31' : '9999-12-31';
+  const capped = valid.filter((pt) => pt.date <= horizonCap);
+  const working = capped.length >= 2 ? capped : valid;
+
+  const endPt = working[working.length - 1];
+  const [ey, em, ed] = endPt.date.split('-').map(Number);
+  const endObj = new Date(Date.UTC(ey, em - 1, ed));
+
+  let cutoffIso = BENCHMARK_START_FLOOR;
+  let requestedBeforeFloor = false;
+
+  if (range === '1M') {
+    const d = new Date(endObj);
+    d.setUTCMonth(d.getUTCMonth() - 1);
+    cutoffIso = d.toISOString().slice(0, 10);
+  } else if (range === '3M') {
+    const d = new Date(endObj);
+    d.setUTCMonth(d.getUTCMonth() - 3);
+    cutoffIso = d.toISOString().slice(0, 10);
+  } else if (range === 'YTD') {
+    cutoffIso = `${ey}-01-01`;
+  } else if (range === '1A') {
+    const d = new Date(endObj);
+    d.setUTCFullYear(d.getUTCFullYear() - 1);
+    cutoffIso = d.toISOString().slice(0, 10);
+  } else if (range === '3A') {
+    const d = new Date(endObj);
+    d.setUTCFullYear(d.getUTCFullYear() - 3);
+    cutoffIso = d.toISOString().slice(0, 10);
+  } else if (range === '5A') {
+    const d = new Date(endObj);
+    d.setUTCFullYear(d.getUTCFullYear() - 5);
+    cutoffIso = d.toISOString().slice(0, 10);
+  } else {
+    cutoffIso = BENCHMARK_START_FLOOR;
+  }
+
+  if (cutoffIso < BENCHMARK_START_FLOOR) {
+    cutoffIso = BENCHMARK_START_FLOOR;
+    requestedBeforeFloor = true;
+  }
+
+  let sliced = working.filter((pt) => pt.date >= cutoffIso);
+  if (sliced.length < 2) sliced = working;
+
+  const base = sliced[0];
+  const keys = ['portfolio', 'equities', 'sp500', 'msciWorld', 'nasdaq100'];
+  const points = sliced.map((pt) => {
+    const norm = { date: pt.date };
+    keys.forEach((k) => {
+      const bVal = Number(base[k]) || 100;
+      const curVal = Number(pt[k]) || 100;
+      norm[k] = (curVal / bVal) * 100;
+    });
+    return norm;
+  });
+
+  return {
+    points,
+    clampedToFloor: requestedBeforeFloor || points[0].date === BENCHMARK_START_FLOOR,
+    startDate: points[0].date,
+    endDate: points[points.length - 1].date
+  };
+}
+
+/**
+ * Calcula Máximo Drawdown y curva Underwater (%) de una serie Base 100.
+ */
+export function computeDrawdownStats(points = [], seriesKey = 'portfolio') {
+  if (!points.length) {
+    return { maxDrawdownPct: 0, peakDate: null, troughDate: null, currentDrawdownPct: 0, curve: [] };
+  }
+  let peak = -Infinity;
+  let currentPeakDate = points[0].date;
+  let maxDd = 0; // negativo o cero
+  let bestPeakDate = points[0].date;
+  let bestTroughDate = points[0].date;
+
+  const curve = points.map((pt) => {
+    const val = Number(pt[seriesKey]) || 100;
+    if (val >= peak) {
+      peak = val;
+      currentPeakDate = pt.date;
+    }
+    const dd = peak > 0 ? ((val - peak) / peak) * 100 : 0;
+    if (dd < maxDd) {
+      maxDd = dd;
+      bestPeakDate = currentPeakDate;
+      bestTroughDate = pt.date;
+    }
+    return {
+      date: pt.date,
+      drawdownPct: dd
+    };
+  });
+
+  return {
+    maxDrawdownPct: maxDd,
+    peakDate: bestPeakDate,
+    troughDate: bestTroughDate,
+    currentDrawdownPct: curve[curve.length - 1]?.drawdownPct || 0,
+    curve
+  };
+}
+
+/**
+ * Devuelve los años concretos (>= 2027) disponibles para seleccionar en los KPIs y marcadores.
+ */
+export function getAvailableKpiYears(state = {}) {
+  const yearCounts = new Map();
+  (state.performanceSeries || []).forEach((pt) => {
+    const yr = pt.date ? pt.date.slice(0, 4) : '';
+    if (yr >= '2027') yearCounts.set(yr, (yearCounts.get(yr) || 0) + 1);
+  });
+
+  const years = new Set(['2027', '2028', '2029', '2030', '2031']);
+  for (const [yr, cnt] of yearCounts.entries()) {
+    if (cnt >= 2) years.add(yr);
+  }
+  (state.options?.rows || []).forEach((r) => {
+    const dt = getOptionEffectiveDate(r);
+    if (dt && dt.slice(0, 4) >= '2027') years.add(dt.slice(0, 4));
+  });
+  (state.dividends?.rows || []).forEach((r) => {
+    const dt = r.J || r.I || '';
+    if (dt && dt.slice(0, 4) >= '2027') years.add(dt.slice(0, 4));
+  });
+  const realYr = new Date().getUTCFullYear();
+  if (realYr >= 2027) years.add(String(realYr));
+
+  return Array.from(years).sort();
+}
+
+/**
+ * Filtra y normaliza Base 100 para un periodo KPI ('YTD' o año concreto >= '2027').
+ */
+export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode = '2027') {
+  const valid = rawSeries
+    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (!valid.length) {
+    return { points: [], hasData: false, startDate: BENCHMARK_START_FLOOR, endDate: BENCHMARK_START_FLOOR, label: period, effectiveYear: '2027' };
+  }
+
+  const now = new Date();
+  const realYear = now.getUTCFullYear();
+  const todayIso = now.toISOString().slice(0, 10);
+
+  let targetYear = '2027';
+  let yStart = '2027-01-01';
+  let yEnd = '2027-12-31';
+  let label = 'YTD';
+
+  if (/^\d{4}$/.test(String(period)) && String(period) >= '2027') {
+    targetYear = String(period);
+    yStart = `${targetYear}-01-01`;
+    yEnd = `${targetYear}-12-31`;
+    label = targetYear;
+  } else {
+    // Modo YTD
+    if (realYear >= 2027) {
+      const hasCurrentYearPts = valid.some((pt) => pt.date >= `${realYear}-01-01` && pt.date <= todayIso);
+      if (hasCurrentYearPts) {
+        targetYear = String(realYear);
+        yStart = `${targetYear}-01-01`;
+        yEnd = todayIso;
+        label = `YTD (${targetYear})`;
+      } else {
+        targetYear = horizonMode === '5Y' ? valid[valid.length - 1].date.slice(0, 4) : '2027';
+        yStart = `${targetYear}-01-01`;
+        yEnd = `${targetYear}-12-31`;
+        label = `YTD (${targetYear})`;
+      }
+    } else {
+      // Fecha actual anterior al 01/01/2027: la serie de cartera arranca en 2027
+      targetYear = '2027';
+      yStart = '2027-01-01';
+      yEnd = '2027-12-31';
+      label = 'YTD (base 2027)';
+    }
+  }
+
+  const inWindow = valid.filter((pt) => pt.date >= yStart && pt.date <= yEnd);
+  if (!inWindow.length) {
+    return { points: [], hasData: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
+  }
+
+  let sliced = [...inWindow];
+  if (sliced[0].date > yStart) {
+    const prior = [...valid].reverse().find((pt) => pt.date < yStart);
+    if (prior) sliced = [prior, ...sliced];
+  }
+
+  if (sliced.length < 2) {
+    return { points: [], hasData: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
+  }
+
+  const base = sliced[0];
+  const keys = ['portfolio', 'equities', 'sp500', 'msciWorld', 'nasdaq100'];
+  const points = sliced.map((pt) => {
+    const norm = { date: pt.date };
+    keys.forEach((k) => {
+      const bVal = Number(base[k]) || 100;
+      const curVal = Number(pt[k]) || 100;
+      norm[k] = (curVal / bVal) * 100;
+    });
+    return norm;
+  });
+
+  return {
+    points,
+    hasData: true,
+    startDate: points[0].date,
+    endDate: points[points.length - 1].date,
+    label,
+    effectiveYear: targetYear
+  };
+}
+
+/**
+ * Calcula TWR (Time-Weighted Return) y TIR / MWR para el periodo elegido ('YTD' o año concreto >= 2027).
+ */
+export function computePeriodPerformanceMetrics(rawSeries = [], cashFlows2027 = [], currentNetWorthEur = 330000, period = 'YTD', horizonMode = '2027') {
+  const { points, hasData, startDate, endDate, label, effectiveYear } = filterAndNormalizeByPeriod(rawSeries, period, horizonMode);
+  if (!hasData || points.length < 2) {
+    return {
+      hasData: false,
+      twrPct: 0,
+      tirPct: 0,
+      twrYtdPct: 0,
+      tirYtdPct: 0,
+      netFlowsEur: 0,
+      startDate,
+      endDate,
+      label,
+      effectiveYear
+    };
+  }
+  const startPt = points[0];
+  const endPt = points[points.length - 1];
+  const twrRatio = (endPt.portfolio / startPt.portfolio) - 1;
+  const twrPct = twrRatio * 100;
+
+  const startIso = startPt.date;
+  const endIso = endPt.date;
+  const relevantFlows = (cashFlows2027 || []).filter((cf) => cf.date >= startIso && cf.date <= endIso);
+  const netFlowsEur = relevantFlows.reduce((s, f) => s + (Number(f.amountEur) || 0), 0);
+
+  const daysTotal = Math.max(1, (Date.parse(endIso) - Date.parse(startIso)) / 86400000);
+  let weightedFlowsFactor = 0;
+  relevantFlows.forEach((cf) => {
+    const remFrac = Math.max(0, (Date.parse(endIso) - Date.parse(cf.date)) / 86400000) / daysTotal;
+    weightedFlowsFactor += (Number(cf.amountEur) || 0) * (1 + twrRatio * remFrac);
+  });
+  const impliedInitialWorth = Math.max(10000, (currentNetWorthEur - weightedFlowsFactor) / Math.max(0.2, 1 + twrRatio));
+
+  const flows = [
+    { days: 0, amount: -impliedInitialWorth },
+    ...relevantFlows.map((cf) => ({
+      days: Math.max(0, (Date.parse(cf.date) - Date.parse(startIso)) / 86400000),
+      amount: -(Number(cf.amountEur) || 0)
+    })),
+    { days: daysTotal, amount: currentNetWorthEur }
+  ];
+
+  let r = twrRatio;
+  for (let iter = 0; iter < 40; iter++) {
+    let npv = 0;
+    let dnpv = 0;
+    for (const f of flows) {
+      const tau = f.days / daysTotal;
+      const base = Math.max(0.05, 1 + r);
+      const disc = Math.pow(base, tau);
+      npv += f.amount / disc;
+      if (tau > 0) {
+        dnpv -= (tau * f.amount) / (disc * base);
+      }
+    }
+    if (Math.abs(npv) < 1e-5 || Math.abs(dnpv) < 1e-9) break;
+    const nextR = r - npv / dnpv;
+    r = Math.max(-0.9, Math.min(5, nextR));
+  }
+
+  return {
+    hasData: true,
+    twrPct,
+    tirPct: r * 100,
+    twrYtdPct: twrPct,
+    tirYtdPct: r * 100,
+    netFlowsEur,
+    startDate: startIso,
+    endDate: endIso,
+    label,
+    effectiveYear
+  };
+}
+
+export function computeYtdPerformanceMetrics(rawSeries = [], cashFlows2027 = [], currentNetWorthEur = 330000, horizonMode = '2027') {
+  return computePeriodPerformanceMetrics(rawSeries, cashFlows2027, currentNetWorthEur, 'YTD', horizonMode);
+}
+
+/**
+ * Obtiene la fecha efectiva de cómputo de una operación de opciones (igual que la pestaña 'Summary Options' del Excel):
+ * Usa 'Date Closing' (U) si existe; si está abierta, usa 'Expiration Date' (H) (o 'Open date' B como último respaldo).
+ */
+export function getOptionEffectiveDate(optRow) {
+  return optRow.U || optRow.H || optRow.B || null;
+}
+
+/**
+ * Obtiene el estado normalizado de una opción ('Closed', 'Expired', 'Open').
+ */
+export function getOptionNormalizedStatus(optRow) {
+  const t = String(optRow.T || '').trim();
+  const o = String(optRow.O ?? '').trim();
+  if (t.toLowerCase() === 'closed' || o.toLowerCase() === 'closed') return 'Closed';
+  if (o.toLowerCase() === 'expired') return 'Expired';
+  if (optRow.U && !t) return 'Expired';
+  return 'Open';
+}
+
+/**
+ * Escala oficial estatal + autonómica de la Base Liquidable del Ahorro IRPF España (AEAT 2025/2026/2027).
+ */
+export const SPAIN_SAVINGS_TAX_BRACKETS = [
+  { from: 0, to: 6000, rate: 0.19, label: 'Hasta 6.000 € (19 %)' },
+  { from: 6000, to: 50000, rate: 0.21, label: '6.000 € – 50.000 € (21 %)' },
+  { from: 50000, to: 200000, rate: 0.23, label: '50.000 € – 200.000 € (23 %)' },
+  { from: 200000, to: 300000, rate: 0.27, label: '200.000 € – 300.000 € (27 %)' },
+  { from: 300000, to: Infinity, rate: 0.30, label: 'Más de 300.000 € (30 %)' }
+];
+
+/**
+ * Calcula la cuota íntegra progresiva por tramos del ahorro en España para una base en EUR.
+ */
+export function computeProgressiveSavingsTaxSpain(grossEur = 0) {
+  const base = Number(grossEur) || 0;
+  if (base <= 0) {
+    return {
+      grossEur: base,
+      taxEur: 0,
+      netEur: base,
+      effectiveRate: 0,
+      marginalRate: 0.19,
+      bracketsUsed: []
+    };
+  }
+
+  let taxEur = 0;
+  let marginalRate = 0.19;
+  const bracketsUsed = [];
+
+  for (const br of SPAIN_SAVINGS_TAX_BRACKETS) {
+    if (base <= br.from) break;
+    const taxable = Math.min(base, br.to) - br.from;
+    if (taxable > 0) {
+      const quota = taxable * br.rate;
+      taxEur += quota;
+      marginalRate = br.rate;
+      bracketsUsed.push({
+        label: br.label,
+        rate: br.rate,
+        taxableEur: taxable,
+        taxEur: quota
+      });
+    }
+  }
+
+  return {
+    grossEur: base,
+    taxEur,
+    netEur: base - taxEur,
+    effectiveRate: taxEur / base,
+    marginalRate,
+    bracketsUsed
+  };
+}
+
+/**
+ * Calcula las Rentas NETAS Generadas:
+ * - Opciones: CONTABILIZA ÚNICAMENTE operaciones Cerradas ('Closed') o Expiradas ('Expired'), aplicando IRPF progresivo por tramos del ahorro AEAT (o 21% fijo). Las opciones 'Open' se excluyen y devuelven aparte como informativas.
+ * - Dividendos: ÚNICAMENTE aquellos con In Portfolio === 'Yes'.
+ * Admite range ('YTD', '1M', '3M', '6M', '1A', '2A', 'ALL') o año concreto >= 2027 (ej. '2027', '2028').
+ */
+export function computeNetIncomeMetrics(state, rangeOrYear = 'YTD', anchorOverride = null) {
+  const displayCurrency = state.meta?.displayCurrency || 'EUR';
+  const usdToEur = Number(state.meta?.usdToEur) || 0.92;
+  const irpfMode = state.meta?.irpfMode || 'PROGRESSIVE'; // 'PROGRESSIVE' | 'FLAT_21'
+  const flatRate = Number(state.meta?.irpfOptionsRate ?? 0.21);
+  const optCurrency = (state.options?.currency || 'USD').toUpperCase();
+
+  const optionRows = state.options?.rows || [];
+  const dividendRows = state.dividends?.rows || [];
+
+  const now = new Date();
+  const realYear = now.getUTCFullYear();
+  const todayIso = now.toISOString().slice(0, 10);
+
+  // Resolver si se pidió un año concreto ('2027', '2028'...) directamente
+  const isConcreteYear = /^\d{4}$/.test(String(rangeOrYear));
+  const range = isConcreteYear ? 'YTD' : rangeOrYear;
+
+  let refSpec = isConcreteYear ? String(rangeOrYear) : (anchorOverride || state.meta?.incomeRefYear || 'YTD');
+  let effectiveAnchor = todayIso;
+  let effectivePeriodLabel = '';
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(refSpec))) {
+    effectiveAnchor = String(refSpec);
+    effectivePeriodLabel = effectiveAnchor.slice(0, 4);
+  } else if (/^\d{4}$/.test(String(refSpec)) && String(refSpec) !== '2026') {
+    const yr = String(refSpec);
+    effectiveAnchor = `${yr}-12-31`;
+    effectivePeriodLabel = yr;
+  } else {
+    // 'YTD' o '2026' legacy -> año calendario activo
+    const activeCalYear = realYear >= 2027 ? realYear : 2026;
+    effectiveAnchor = realYear >= 2027 ? todayIso : '2026-12-31';
+    effectivePeriodLabel = `YTD (${activeCalYear})`;
+  }
+
+  const [ay, am, ad] = effectiveAnchor.split('-').map(Number);
+  const endObj = new Date(Date.UTC(ay, am - 1, ad));
+
+  let startIso = `${ay}-01-01`;
+  if (range === '1M') {
+    startIso = `${ay}-${String(am).padStart(2, '0')}-01`;
+  } else if (range === '3M') {
+    const d = new Date(Date.UTC(ay, am - 3, 1));
+    startIso = d.toISOString().slice(0, 10);
+  } else if (range === '6M') {
+    const d = new Date(Date.UTC(ay, am - 6, 1));
+    startIso = d.toISOString().slice(0, 10);
+  } else if (range === '1A') {
+    const d = new Date(Date.UTC(ay - 1, am, 1));
+    startIso = d.toISOString().slice(0, 10);
+  } else if (range === '2A') {
+    const d = new Date(Date.UTC(ay - 2, am, 1));
+    startIso = d.toISOString().slice(0, 10);
+  } else if (range === 'ALL') {
+    startIso = '2000-01-01';
+  }
+
+  const endLimitIso = range === 'ALL' ? '2099-12-31' : endObj.toISOString().slice(0, 10);
+
+  // 1) Opciones en el rango: SOLO Cerradas o Expiradas se contabilizan; las Abiertas se rastrean aparte sin sumarse
+  let optionsGrossOriginal = 0;
+  let optionsCount = 0;
+  let optionsOpenCount = 0;
+  let optionsOpenGrossOriginal = 0;
+  const monthlyMap = new Map();
+
+  optionRows.forEach((row) => {
+    const effDate = getOptionEffectiveDate(row);
+    if (!effDate || effDate < startIso || effDate > endLimitIso) return;
+    const pnl = Number(row.Y) || 0;
+    const st = getOptionNormalizedStatus(row);
+
+    if (st === 'Open') {
+      optionsOpenCount += 1;
+      optionsOpenGrossOriginal += pnl;
+      return;
+    }
+
+    optionsGrossOriginal += pnl;
+    optionsCount += 1;
+
+    const ym = effDate.slice(0, 7);
+    const mEntry = monthlyMap.get(ym) || { ym, optGrossEur: 0, optTaxEur: 0, optNetEur: 0, divNetEur: 0 };
+    const pnlEur = convertCurrency(pnl, optCurrency, 'EUR', usdToEur);
+    mEntry.optGrossEur += pnlEur;
+    monthlyMap.set(ym, mEntry);
+  });
+
+  // Ordenar meses cronológicamente y aplicar tramos progresivos acumulando base dentro de cada ejercicio fiscal (YYYY)
+  const sortedMonths = Array.from(monthlyMap.values()).sort((a, b) => a.ym.localeCompare(b.ym));
+  const yearCumBase = new Map(); // year -> cumulative gross EUR
+  let optionsTaxEur = 0;
+
+  sortedMonths.forEach((m) => {
+    const yr = m.ym.slice(0, 4);
+    const prevBase = yearCumBase.get(yr) || 0;
+    const nextBase = prevBase + m.optGrossEur;
+    yearCumBase.set(yr, nextBase);
+
+    let mTax = 0;
+    if (irpfMode === 'FLAT_21') {
+      const tBefore = prevBase > 0 ? prevBase * flatRate : 0;
+      const tAfter = nextBase > 0 ? nextBase * flatRate : 0;
+      mTax = tAfter - tBefore;
+    } else {
+      const taxBefore = computeProgressiveSavingsTaxSpain(Math.max(0, prevBase)).taxEur;
+      const taxAfter = computeProgressiveSavingsTaxSpain(Math.max(0, nextBase)).taxEur;
+      mTax = taxAfter - taxBefore;
+    }
+    m.optTaxEur = mTax;
+    m.optNetEur = m.optGrossEur - mTax;
+    optionsTaxEur += mTax;
+  });
+  optionsTaxEur = Math.max(0, optionsTaxEur);
+
+  const optionsGrossEur = convertCurrency(optionsGrossOriginal, optCurrency, 'EUR', usdToEur);
+  const optionsNetEur = optionsGrossEur - optionsTaxEur;
+  const effectiveIrpfRate = optionsGrossEur > 0 ? optionsTaxEur / optionsGrossEur : 0;
+
+  const optionsOpenGrossEur = convertCurrency(optionsOpenGrossOriginal, optCurrency, 'EUR', usdToEur);
+
+  // Desglose por tramos sobre la base contabilizada (cerradas/expiradas)
+  const bracketSummaryMap = new Map();
+  let highestMarginalRate = 0.19;
+  if (irpfMode === 'FLAT_21') {
+    if (optionsGrossEur > 0) {
+      bracketSummaryMap.set('Tipo fijo (21 %)', {
+        label: 'Tipo fijo (21 %)',
+        rate: flatRate,
+        taxableDisplay: convertCurrency(optionsGrossEur, 'EUR', displayCurrency, usdToEur),
+        taxDisplay: convertCurrency(optionsTaxEur, 'EUR', displayCurrency, usdToEur)
+      });
+      highestMarginalRate = flatRate;
+    }
+  } else {
+    for (const [, yrBase] of yearCumBase.entries()) {
+      if (yrBase <= 0) continue;
+      const calc = computeProgressiveSavingsTaxSpain(yrBase);
+      if (calc.marginalRate > highestMarginalRate) highestMarginalRate = calc.marginalRate;
+      calc.bracketsUsed.forEach((b) => {
+        const prev = bracketSummaryMap.get(b.label) || { label: b.label, rate: b.rate, taxableEur: 0, taxEur: 0 };
+        prev.taxableEur += b.taxableEur;
+        prev.taxEur += b.taxEur;
+        bracketSummaryMap.set(b.label, prev);
+      });
+    }
+  }
+
+  const bracketsBreakdown = Array.from(bracketSummaryMap.values()).map((b) => ({
+    label: b.label,
+    rate: b.rate,
+    taxableDisplay: b.taxableDisplay ?? convertCurrency(b.taxableEur, 'EUR', displayCurrency, usdToEur),
+    taxDisplay: b.taxDisplay ?? convertCurrency(b.taxEur, 'EUR', displayCurrency, usdToEur)
+  }));
+
+  // 2) Dividendos en el rango: ÚNICAMENTE aquellos con In Portfolio (columna D) === "Yes"
+  let dividendsNetEur = 0;
+  let dividendsGrossEur = 0;
+  let dividendsCount = 0;
+  let dividendsPaidNetEur = 0;
+  let dividendsPendingNetEur = 0;
+
+  dividendRows.forEach((row) => {
+    const inPortfolio = String(row.D || '').trim().toLowerCase() === 'yes';
+    if (!inPortfolio) return;
+
+    const payDate = row.J || row.I || null;
+    if (!payDate || payDate < startIso || payDate > endLimitIso) return;
+
+    const netEur = row.W !== null && row.W !== undefined && row.W !== ''
+      ? Number(row.W) || 0
+      : (Number(row.S) || 0) * (Number(row.T) || 1);
+    const grossEur = row.U !== null && row.U !== undefined && row.U !== ''
+      ? Number(row.U) || 0
+      : (Number(row.O) || 0) * (Number(row.T) || 1);
+
+    dividendsNetEur += netEur;
+    dividendsGrossEur += grossEur;
+    dividendsCount += 1;
+
+    if (String(row.K || '').toLowerCase() === 'paid') {
+      dividendsPaidNetEur += netEur;
+    } else {
+      dividendsPendingNetEur += netEur;
+    }
+
+    const ym = payDate.slice(0, 7);
+    const mEntry = monthlyMap.get(ym) || { ym, optGrossEur: 0, optTaxEur: 0, optNetEur: 0, divNetEur: 0 };
+    mEntry.divNetEur += netEur;
+    monthlyMap.set(ym, mEntry);
+  });
+
+  const totalNetEur = optionsNetEur + dividendsNetEur;
+
+  const monthlyBreakdown = Array.from(monthlyMap.values())
+    .sort((a, b) => a.ym.localeCompare(b.ym))
+    .map((m) => ({
+      ym: m.ym,
+      optGrossDisplay: convertCurrency(m.optGrossEur, 'EUR', displayCurrency, usdToEur),
+      optTaxDisplay: convertCurrency(m.optTaxEur, 'EUR', displayCurrency, usdToEur),
+      optEffRate: m.optGrossEur > 0 ? m.optTaxEur / m.optGrossEur : 0,
+      optNetDisplay: convertCurrency(m.optNetEur, 'EUR', displayCurrency, usdToEur),
+      divNetDisplay: convertCurrency(m.divNetEur, 'EUR', displayCurrency, usdToEur),
+      totalNetDisplay: convertCurrency(m.optNetEur + m.divNetEur, 'EUR', displayCurrency, usdToEur)
+    }));
+
+  return {
+    range,
+    effectivePeriodLabel,
+    startIso,
+    endIso: endLimitIso,
+    irpfMode,
+    irpfRate: effectiveIrpfRate,
+    effectiveIrpfRate,
+    marginalIrpfRate: highestMarginalRate,
+    bracketsBreakdown,
+    optionsCount,
+    optionsClosedCount: optionsCount,
+    optionsOpenCount,
+    optionsGrossEur,
+    optionsTaxEur,
+    optionsNetEur,
+    optionsOpenGrossEur,
+    optionsGrossDisplay: convertCurrency(optionsGrossEur, 'EUR', displayCurrency, usdToEur),
+    optionsTaxDisplay: convertCurrency(optionsTaxEur, 'EUR', displayCurrency, usdToEur),
+    optionsNetDisplay: convertCurrency(optionsNetEur, 'EUR', displayCurrency, usdToEur),
+    optionsClosedNetDisplay: convertCurrency(optionsNetEur, 'EUR', displayCurrency, usdToEur),
+    optionsOpenGrossDisplay: convertCurrency(optionsOpenGrossEur, 'EUR', displayCurrency, usdToEur),
+    dividendsCount,
+    dividendsGrossEur,
+    dividendsNetEur,
+    dividendsGrossDisplay: convertCurrency(dividendsGrossEur, 'EUR', displayCurrency, usdToEur),
+    dividendsNetDisplay: convertCurrency(dividendsNetEur, 'EUR', displayCurrency, usdToEur),
+    dividendsPaidNetDisplay: convertCurrency(dividendsPaidNetEur, 'EUR', displayCurrency, usdToEur),
+    dividendsPendingNetDisplay: convertCurrency(dividendsPendingNetEur, 'EUR', displayCurrency, usdToEur),
+    totalNetEur,
+    totalNetDisplay: convertCurrency(totalNetEur, 'EUR', displayCurrency, usdToEur),
+    monthlyBreakdown
+  };
+}

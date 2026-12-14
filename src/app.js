@@ -1,0 +1,1866 @@
+// Controlador principal de la aplicación Patrimonial Cuantitativa
+import {
+  createStore,
+  DEFAULT_OPTIONS_VISIBLE_COLS,
+  DEFAULT_DIVIDENDS_VISIBLE_COLS,
+  MOBILE_OPTIONS_COLS,
+  MOBILE_DIVIDENDS_COLS
+} from './state/store.js';
+import {
+  formatNumberEU,
+  formatCurrencyEU,
+  formatDateEU,
+  parseNumberFlexible,
+  convertCurrency
+} from './core/formatters.js';
+import {
+  resolveLocalOfficialPrevClose,
+  fetchOfficialPrevCloseLive,
+  applyLocalOfficialQuotesToEquities,
+  getMadridCetClock,
+  getMsUntilNext12Cet,
+  fetchOfficialEcbFxRate,
+  fetchOfficialBitcoinHourlyPrice
+} from './core/marketQuotes.js';
+import { computeGlobalPortfolio } from './core/quant.js';
+import { parseOptionsTrackerXlsx, parseDividendsTrackerXlsx } from './core/xlsxParser.js';
+import {
+  exportToJsonFile,
+  downloadTextFile,
+  serializeToCsv,
+  parseCsvText,
+  mapCsvRowsToEquities,
+  mapCsvRowsToOfficialQuotes
+} from './core/csvJsonIo.js';
+import {
+  loadGdriveConfig,
+  saveGdriveConfig,
+  hasValidGdriveToken,
+  getActiveGdriveToken,
+  clearGdriveSessionToken,
+  requestGdriveAccessToken,
+  fetchGdriveUserProfile,
+  findOrCreateGdriveFolder,
+  findGdriveDataFile,
+  downloadGdrivePortfolio,
+  uploadGdrivePortfolio,
+  evaluateGdriveSyncDirection
+} from './core/googleDriveSync.js';
+import { bindDeclarativeTooltips, hideTooltip } from './components/tooltip.js';
+import { renderDashboardView, mountDashboardCharts } from './views/dashboard.js';
+import { renderEquitiesView, mountEquitiesCharts } from './views/equities.js';
+import { renderBitcoinView } from './views/bitcoin.js';
+import { renderLiquidityView } from './views/liquidity.js';
+import { renderOptionsView } from './views/options.js';
+import { renderDividendsView } from './views/dividends.js';
+import { renderModalHtml } from './components/modals.js';
+
+export function initPatrimonioApp(mountNode) {
+  const store = createStore();
+  let toastTimer = null;
+
+  const TABS = [
+    { id: 'dashboard', label: 'Resumen Global' },
+    { id: 'equities', label: 'Acciones' },
+    { id: 'bitcoin', label: 'Bitcoin' },
+    { id: 'liquidity', label: 'Liquidez' },
+    { id: 'options', label: 'Opciones' },
+    { id: 'dividends', label: 'Dividendos' }
+  ];
+
+  function render() {
+    const data = store.getData();
+    const ui = store.getUi();
+    const isLight = data.meta.theme === 'light';
+    const cur = data.meta.displayCurrency;
+    const gp = computeGlobalPortfolio(data);
+
+    // Preservar foco si el usuario está escribiendo en el buscador de acciones
+    const activeEl = document.activeElement;
+    const wasSearchFocused = activeEl && activeEl.id === 'eq-search-input';
+    const selStart = wasSearchFocused ? activeEl.selectionStart : null;
+
+    mountNode.className = isLight ? 'theme-light' : 'theme-dark';
+
+    let viewHtml = '';
+    if (ui.activeTab === 'dashboard') viewHtml = renderDashboardView(data, ui);
+    else if (ui.activeTab === 'equities') viewHtml = renderEquitiesView(data, ui);
+    else if (ui.activeTab === 'bitcoin') viewHtml = renderBitcoinView(data, ui);
+    else if (ui.activeTab === 'liquidity') viewHtml = renderLiquidityView(data, ui);
+    else if (ui.activeTab === 'options') viewHtml = renderOptionsView(data, ui);
+    else if (ui.activeTab === 'dividends') viewHtml = renderDividendsView(data, ui);
+
+    const cetNow = getMadridCetClock();
+    const fxDateLabel = data.meta.fxOfficialDate ? formatDateEU(data.meta.fxOfficialDate) : 'Último fixing';
+    const fxTipHtml = `<div style='font-weight:700;margin-bottom:4px'>Tipo de cambio oficial BCE (12:00 CET)</div>`
+      + `<div><strong>1 USD =</strong> ${formatNumberEU(data.meta.usdToEur, 5)} EUR</div>`
+      + `<div><strong>1 EUR =</strong> ${formatNumberEU(1 / (data.meta.usdToEur || 0.92421), 5)} USD</div>`
+      + `<div style='margin-top:4px;font-size:11px;color:var(--ag-text-muted)'>Fixing BCE (${fxDateLabel}) · Madrid: ${cetNow.timeLabel} CET</div>`
+      + `<div style='margin-top:2px;font-size:11px;color:var(--ag-primary)'>No editable · Sincronización oficial diaria 12:00 CET</div>`;
+
+    mountNode.innerHTML = `
+      <header class="ag-topbar">
+        <div class="ag-container">
+          <div class="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div class="flex items-center gap-3">
+              <div class="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm" style="background:var(--ag-primary);color:#fff">
+                FM
+              </div>
+              <div>
+                <h1 class="text-base font-bold m-0 tracking-tight">Finance Manager</h1>
+                <div class="text-xs tabular-nums" style="color:var(--ag-text-muted)">
+                  Neto: <strong style="color:var(--ag-text)">${formatCurrencyEU(gp.netWorthDisplay, cur)}</strong> · 1 USD = ${formatNumberEU(data.meta.usdToEur, 4)} €
+                </div>
+              </div>
+            </div>
+
+            <!-- Controles Globales: Divisa EUR/USD, FX oficial 12:00 CET, Importar/Exportar JSON y Tema Oscuro/Claro -->
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="ag-seg-group" role="group" aria-label="Selector global de divisa">
+                <button type="button" class="ag-seg-btn ${cur === 'EUR' ? 'active' : ''}" data-action="set-global-currency" data-currency="EUR">
+                  EUR €
+                </button>
+                <button type="button" class="ag-seg-btn ${cur === 'USD' ? 'active' : ''}" data-action="set-global-currency" data-currency="USD">
+                  USD $
+                </button>
+              </div>
+
+              <span
+                class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs tabular-nums border cursor-help select-none"
+                style="border-color:var(--ag-border);background:var(--ag-surface-2);color:var(--ag-text-muted)"
+                data-tooltip-html="${fxTipHtml}"
+                aria-label="Tipo de cambio oficial BCE 12:00 CET (no editable)"
+              >
+                <span>FX BCE</span>
+                <strong style="color:var(--ag-text)">${formatNumberEU(data.meta.usdToEur, 4)}</strong>
+                <span class="text-[10px] opacity-80">12:00 CET</span>
+              </span>
+
+              <!-- Sincronización Google Drive (PC + Móvil) -->
+              ${(() => {
+                const gStatus = ui.gdrive?.status || 'disconnected';
+                const connected = hasValidGdriveToken();
+                const dotColor =
+                  gStatus === 'syncing'
+                    ? 'var(--ag-primary)'
+                    : gStatus === 'conflict' || gStatus === 'pending'
+                    ? 'var(--ag-amber)'
+                    : gStatus === 'error'
+                    ? 'var(--ag-negative)'
+                    : connected
+                    ? 'var(--ag-positive)'
+                    : 'var(--ag-text-muted)';
+                const gLabel =
+                  gStatus === 'syncing'
+                    ? 'Drive…'
+                    : gStatus === 'conflict'
+                    ? 'Drive ⚠'
+                    : gStatus === 'pending'
+                    ? 'Drive •'
+                    : gStatus === 'error'
+                    ? 'Drive !'
+                    : connected
+                    ? 'Drive ✓'
+                    : 'Google Drive';
+                const gTitle = connected
+                  ? 'Google Drive conectado (sincronización PC y móvil). Clic para gestionar.'
+                  : 'Conectar Google Drive para sincronizar automáticamente entre PC y móvil';
+                return `
+                  <button
+                    type="button"
+                    id="btn-gdrive-sync"
+                    class="ag-btn text-xs"
+                    data-action="open-gdrive-modal"
+                    title="${gTitle}"
+                    style="border-color:${connected ? 'var(--ag-positive)' : gStatus === 'conflict' ? 'var(--ag-amber)' : 'var(--ag-border)'}"
+                  >
+                    <span style="width:8px;height:8px;border-radius:999px;background:${dotColor};display:inline-block;flex-shrink:0"></span>
+                    <span>${gLabel}</span>
+                  </button>
+                `;
+              })()}
+
+              <!-- Menú global de Datos JSON / Demo -->
+              <div class="ag-dropdown-wrap">
+                <button type="button" class="ag-btn text-xs" data-action="toggle-dropdown" data-dropdown-id="global-io">
+                  <span>Datos JSON/CSV</span>
+                  <span>▾</span>
+                </button>
+                ${
+                  ui.openDropdown === 'global-io'
+                    ? `
+                  <div class="ag-dropdown-panel">
+                    <div class="text-xs font-semibold pb-2 mb-2" style="border-bottom:1px solid var(--ag-border)">
+                      Copia de Seguridad y Datos
+                    </div>
+                    <div class="space-y-1.5">
+                      <button type="button" class="ag-btn w-full justify-start text-xs" data-action="open-gdrive-modal">
+                        Sincronizar con Google Drive (PC y móvil)
+                      </button>
+                      <button type="button" class="ag-btn w-full justify-start text-xs" data-action="download-app-html">
+                        Descargar app lista para publicar (index.html)
+                      </button>
+                      <button type="button" class="ag-btn w-full justify-start text-xs" data-action="export-full-json">
+                        Exportar patrimonio completo (.json)
+                      </button>
+                      <label class="ag-btn w-full justify-start text-xs cursor-pointer">
+                        <span>Importar patrimonio completo (.json)</span>
+                        <input type="file" accept=".json,application/json" class="hidden" data-action="import-full-json"/>
+                      </label>
+                      <button type="button" class="ag-btn w-full justify-start text-xs" data-action="reset-seed-data">
+                        Restaurar datos de ejemplo precargados
+                      </button>
+                    </div>
+                  </div>
+                `
+                    : ''
+                }
+              </div>
+
+              <button
+                type="button"
+                class="ag-btn text-xs"
+                data-action="toggle-theme"
+                title="Alternar entre Modo Oscuro y Modo Claro"
+              >
+                ${isLight ? '☾ Modo Oscuro' : '☀ Modo Claro'}
+              </button>
+            </div>
+          </div>
+
+          <!-- Pestañas de Navegación estilo archivador -->
+          <div class="ag-folder-tabs-shell" data-active-tab="${ui.activeTab}">
+            <nav class="ag-nav-tabs" aria-label="Navegación principal">
+              ${TABS.map(
+                (tab, idx) => `
+                <button
+                  type="button"
+                  id="nav-tab-${tab.id}"
+                  class="ag-tab-btn ${ui.activeTab === tab.id ? 'active' : ''}"
+                  style="--tab-order:${TABS.length - idx}"
+                  data-action="switch-tab"
+                  data-tab="${tab.id}"
+                >
+                  <span class="ag-tab-label">${tab.label}</span>
+                  ${
+                    tab.id === 'options'
+                      ? `<span class="ag-badge ag-tab-badge">${data.options.rows.length}</span>`
+                      : tab.id === 'dividends'
+                      ? `<span class="ag-badge ag-tab-badge">${data.dividends.rows.length}</span>`
+                      : ''
+                  }
+                </button>
+              `
+              ).join('')}
+            </nav>
+          </div>
+        </div>
+        <div class="ag-folder-lip" data-active-tab="${ui.activeTab}" aria-hidden="true"></div>
+      </header>
+
+      <main class="ag-container py-5">
+        ${viewHtml}
+      </main>
+
+      ${renderModalHtml(data, ui)}
+      ${
+        ui.toast
+          ? `<div class="ag-toast" role="status">${ui.toast.message}</div>`
+          : ''
+      }
+    `;
+
+    // Montar gráficos SVG interactivos de la pestaña activa
+    if (ui.activeTab === 'dashboard') {
+      mountDashboardCharts(mountNode, data, ui);
+    } else if (ui.activeTab === 'equities') {
+      mountEquitiesCharts(mountNode, data, ui);
+    }
+
+    // Configurar zonas Drag & Drop de Excel si existen
+    bindExcelDropzone('#options-dropzone', handleOptionsXlsxFile);
+    bindExcelDropzone('#dividends-dropzone', handleDividendsXlsxFile);
+
+    // Restaurar foco en buscador si aplica
+    if (wasSearchFocused) {
+      const inp = mountNode.querySelector('#eq-search-input');
+      if (inp) {
+        inp.focus();
+        if (selStart !== null) inp.setSelectionRange(selStart, selStart);
+      }
+    }
+
+    if (ui.toast) {
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        store.updateUi((u) => { u.toast = null; });
+      }, 3600);
+    }
+  }
+
+  function bindExcelDropzone(selector, handler) {
+    const zone = mountNode.querySelector(selector);
+    if (!zone) return;
+    zone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      zone.classList.add('dragover');
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('dragover');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handler(file);
+    });
+  }
+
+  async function syncOfficialQuotes(silent = false) {
+    const data = store.getData();
+    const qCfg = data.equitiesConfig?.quotesConfig || { provider: 'BUILTIN', apiKey: '' };
+
+    if (qCfg.provider === 'BUILTIN' || !String(qCfg.apiKey || '').trim()) {
+      store.updateData((d) => {
+        applyLocalOfficialQuotesToEquities(d);
+      }, true, { silentSync: true });
+      if (!silent) {
+        store.showToast('Cierres oficiales del día anterior actualizados desde el catálogo verificado.', 'info');
+      }
+      return;
+    }
+
+    store.updateUi((u) => { u.eqQuoteSyncing = true; });
+    try {
+      const equities = store.getData().equities || [];
+      let liveCount = 0;
+      const fetchedQuotes = {};
+
+      for (const pos of equities) {
+        try {
+          const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg);
+          if (live && live.price > 0) {
+            fetchedQuotes[pos.ticker.toUpperCase()] = live;
+            liveCount += 1;
+          }
+        } catch {
+          // Respaldo al catálogo local para tickers individuales sin respuesta
+        }
+      }
+
+      store.updateData((d) => {
+        d.equitiesConfig.officialQuotes = {
+          ...(d.equitiesConfig.officialQuotes || {}),
+          ...fetchedQuotes
+        };
+        applyLocalOfficialQuotesToEquities(d);
+      }, true, { silentSync: true });
+
+      store.updateUi((u) => { u.eqQuoteSyncing = false; });
+      if (!silent) {
+        store.showToast(
+          liveCount > 0
+            ? `Cierres oficiales sincronizados (${liveCount} en vivo).`
+            : 'Sin respuesta en vivo; aplicado catálogo oficial local.'
+        );
+      }
+    } catch {
+      store.updateUi((u) => { u.eqQuoteSyncing = false; });
+      if (!silent) store.showToast('No se pudo conectar al proveedor en vivo; usando cierres locales.', 'info');
+    }
+  }
+
+  async function syncSingleTickerLiveIfConfigured(ticker) {
+    const data = store.getData();
+    const qCfg = data.equitiesConfig?.quotesConfig;
+    if (!qCfg || qCfg.provider === 'BUILTIN' || !String(qCfg.apiKey || '').trim()) return;
+    try {
+      const live = await fetchOfficialPrevCloseLive(ticker, qCfg);
+      if (live && live.price > 0) {
+        store.updateData((d) => {
+          d.equitiesConfig.officialQuotes = {
+            ...(d.equitiesConfig.officialQuotes || {}),
+            [ticker.toUpperCase()]: live
+          };
+          applyLocalOfficialQuotesToEquities(d);
+        }, true, { silentSync: true });
+      }
+    } catch {
+      // Silencioso: conserva respaldo local
+    }
+  }
+
+  let fxDailyTimer = null;
+  let btcHourlyTimer = null;
+
+  async function syncOfficialFx12Cet() {
+    try {
+      const fxRes = await fetchOfficialEcbFxRate();
+      const dCur = store.getData().meta;
+      if (
+        Math.abs((Number(dCur.usdToEur) || 0) - fxRes.usdToEur) > 1e-6 ||
+        dCur.fxOfficialDate !== fxRes.date ||
+        dCur.fxSource !== fxRes.source
+      ) {
+        store.updateData((d) => {
+          d.meta.usdToEur = fxRes.usdToEur;
+          d.meta.fxOfficialDate = fxRes.date;
+          d.meta.fxSource = fxRes.source;
+        }, true, { silentSync: true });
+      }
+    } catch {
+      // Silencioso: conserva último fixing oficial BCE
+    }
+  }
+
+  function scheduleDaily12CetFx() {
+    if (fxDailyTimer) clearTimeout(fxDailyTimer);
+    fxDailyTimer = setTimeout(async () => {
+      await syncOfficialFx12Cet();
+      scheduleDaily12CetFx();
+    }, getMsUntilNext12Cet());
+  }
+
+  async function syncBitcoinHourlySpot() {
+    try {
+      const btcRes = await fetchOfficialBitcoinHourlyPrice();
+      const bCur = store.getData().bitcoin;
+      if (
+        Math.abs((Number(bCur.spotEur) || 0) - btcRes.spotEur) > 0.01 ||
+        bCur.spotHourTs !== btcRes.candleTsIso ||
+        bCur.spotSource !== btcRes.source
+      ) {
+        store.updateData((d) => {
+          d.bitcoin.spotEur = btcRes.spotEur;
+          d.bitcoin.spotHourTs = btcRes.candleTsIso;
+          d.bitcoin.spotSource = btcRes.source;
+        }, true, { silentSync: true });
+      }
+    } catch {
+      // Silencioso: conserva última vela horaria oficial
+    }
+  }
+
+  function scheduleHourlyBtcSync() {
+    if (btcHourlyTimer) clearTimeout(btcHourlyTimer);
+    const msToNextHour = 3600000 - (Date.now() % 3600000) + 5000;
+    btcHourlyTimer = setTimeout(async () => {
+      await syncBitcoinHourlySpot();
+      scheduleHourlyBtcSync();
+    }, msToNextHour);
+  }
+
+  // === Sincronización con Google Drive (PC y móvil) ===
+  let gdriveAutoSyncTimer = null;
+  let gdriveSyncInFlight = false;
+
+  function setGdriveUiState(patch) {
+    store.updateUi((u) => {
+      u.gdrive = { ...(u.gdrive || {}), ...patch };
+    });
+  }
+
+  async function pushToGoogleDrive({ silent = false } = {}) {
+    if (gdriveSyncInFlight) return;
+    const cfg = loadGdriveConfig();
+    const token = getActiveGdriveToken();
+    if (!token) {
+      setGdriveUiState({ status: 'disconnected', error: null });
+      if (!silent) store.showToast('Conecta primero tu cuenta de Google Drive.', 'info');
+      return;
+    }
+
+    gdriveSyncInFlight = true;
+    setGdriveUiState({ status: 'syncing', error: null, conflict: null });
+    try {
+      const folderId = await findOrCreateGdriveFolder(token, cfg.folderId);
+      const existing = cfg.fileId
+        ? { id: cfg.fileId }
+        : await findGdriveDataFile(token, { cachedFileId: cfg.fileId, folderId });
+      const currentData = store.getData();
+      if (!currentData.meta.updatedAt) {
+        store.updateData((d) => {
+          d.meta.updatedAt = new Date().toISOString();
+          d.meta.hasUserChanges = true;
+        }, true, { silentSync: true });
+      }
+      const res = await uploadGdrivePortfolio(token, {
+        fileId: existing?.id || null,
+        folderId,
+        payload: store.getData()
+      });
+      const nowIso = new Date().toISOString();
+      saveGdriveConfig({
+        ...cfg,
+        folderId,
+        fileId: res?.id || existing?.id || cfg.fileId,
+        lastSyncAt: nowIso,
+        lastRemoteUpdatedAt: store.getData().meta.updatedAt || nowIso
+      });
+      setGdriveUiState({ status: 'synced', error: null, conflict: null });
+      if (!silent) store.showToast('Datos guardados en Google Drive.');
+    } catch (err) {
+      setGdriveUiState({ status: 'error', error: err.message || 'Error al subir a Google Drive.' });
+      if (!silent) store.showToast(err.message || 'Error al subir a Google Drive.', 'error');
+    } finally {
+      gdriveSyncInFlight = false;
+    }
+  }
+
+  async function pullFromGoogleDrive({ silent = false } = {}) {
+    if (gdriveSyncInFlight) return;
+    const cfg = loadGdriveConfig();
+    const token = getActiveGdriveToken();
+    if (!token) {
+      setGdriveUiState({ status: 'disconnected', error: null });
+      if (!silent) store.showToast('Conecta primero tu cuenta de Google Drive.', 'info');
+      return;
+    }
+
+    gdriveSyncInFlight = true;
+    setGdriveUiState({ status: 'syncing', error: null, conflict: null });
+    try {
+      const folderId = await findOrCreateGdriveFolder(token, cfg.folderId);
+      const remoteMeta = await findGdriveDataFile(token, { cachedFileId: cfg.fileId, folderId });
+      if (!remoteMeta) {
+        setGdriveUiState({ status: 'synced', error: null });
+        if (!silent) store.showToast('Aún no existe archivo en Google Drive. Pulsa "Subir ahora" para crearlo.', 'info');
+        return;
+      }
+      const remoteData = await downloadGdrivePortfolio(token, remoteMeta.id);
+      if (!remoteData || !remoteData.meta) {
+        throw new Error('El archivo de Google Drive no tiene un formato válido de Finance Manager.');
+      }
+      const nowIso = new Date().toISOString();
+      saveGdriveConfig({
+        ...cfg,
+        folderId,
+        fileId: remoteMeta.id,
+        lastSyncAt: nowIso,
+        lastRemoteUpdatedAt: remoteData.meta.updatedAt || remoteMeta.modifiedTime || nowIso
+      });
+      store.importFullJson(remoteData, { fromDrive: true, silentToast: silent });
+      setGdriveUiState({ status: 'synced', error: null, conflict: null });
+    } catch (err) {
+      setGdriveUiState({ status: 'error', error: err.message || 'Error al descargar desde Google Drive.' });
+      if (!silent) store.showToast(err.message || 'Error al descargar desde Google Drive.', 'error');
+    } finally {
+      gdriveSyncInFlight = false;
+    }
+  }
+
+  async function connectAndSyncGoogleDrive(clientId, autoSync) {
+    const prevCfg = loadGdriveConfig();
+    const nextCfg = saveGdriveConfig({
+      ...prevCfg,
+      clientId: String(clientId || '').trim(),
+      autoSync: Boolean(autoSync)
+    });
+
+    setGdriveUiState({ status: 'syncing', error: null, conflict: null });
+    try {
+      const token = await requestGdriveAccessToken(nextCfg.clientId, { prompt: '' });
+      const profile = await fetchGdriveUserProfile(token);
+      const folderId = await findOrCreateGdriveFolder(token, nextCfg.folderId);
+      const remoteMeta = await findGdriveDataFile(token, { cachedFileId: nextCfg.fileId, folderId });
+
+      const updatedCfg = saveGdriveConfig({
+        ...nextCfg,
+        folderId,
+        fileId: remoteMeta?.id || nextCfg.fileId || null,
+        userName: profile.userName || nextCfg.userName || '',
+        userEmail: profile.userEmail || nextCfg.userEmail || ''
+      });
+
+      if (!remoteMeta) {
+        // Primer uso: crear Finance Manager/finance_manager_data.json con los datos actuales
+        const currentData = store.getData();
+        if (!currentData.meta.updatedAt) {
+          store.updateData((d) => {
+            d.meta.updatedAt = new Date().toISOString();
+            d.meta.hasUserChanges = true;
+          }, true, { silentSync: true });
+        }
+        const uploaded = await uploadGdrivePortfolio(token, {
+          fileId: null,
+          folderId,
+          payload: store.getData()
+        });
+        const nowIso = new Date().toISOString();
+        saveGdriveConfig({
+          ...updatedCfg,
+          fileId: uploaded.id,
+          lastSyncAt: nowIso,
+          lastRemoteUpdatedAt: store.getData().meta.updatedAt || nowIso
+        });
+        setGdriveUiState({ status: 'synced', error: null, conflict: null });
+        store.showToast('Google Drive conectado. Copia inicial creada en tu Drive.');
+        return;
+      }
+
+      const remoteData = await downloadGdrivePortfolio(token, remoteMeta.id);
+      const direction = evaluateGdriveSyncDirection({
+        localData: store.getData(),
+        remoteData,
+        lastSyncAt: updatedCfg.lastSyncAt
+      });
+
+      if (direction === 'CONFLICT') {
+        setGdriveUiState({
+          status: 'conflict',
+          error: null,
+          conflict: {
+            remoteData,
+            remoteFileId: remoteMeta.id,
+            remoteModifiedTime: remoteMeta.modifiedTime || null
+          }
+        });
+        store.showToast('Hay cambios tanto locales como en Google Drive. Elige qué versión conservar.', 'info');
+        return;
+      }
+
+      if (direction === 'DOWNLOAD') {
+        const nowIso = new Date().toISOString();
+        saveGdriveConfig({
+          ...updatedCfg,
+          fileId: remoteMeta.id,
+          lastSyncAt: nowIso,
+          lastRemoteUpdatedAt: remoteData?.meta?.updatedAt || remoteMeta.modifiedTime || nowIso
+        });
+        store.importFullJson(remoteData, { fromDrive: true });
+        setGdriveUiState({ status: 'synced', error: null, conflict: null });
+        return;
+      }
+
+      if (direction === 'UPLOAD') {
+        const uploaded = await uploadGdrivePortfolio(token, {
+          fileId: remoteMeta.id,
+          folderId,
+          payload: store.getData()
+        });
+        const nowIso = new Date().toISOString();
+        saveGdriveConfig({
+          ...updatedCfg,
+          fileId: uploaded?.id || remoteMeta.id,
+          lastSyncAt: nowIso,
+          lastRemoteUpdatedAt: store.getData().meta.updatedAt || nowIso
+        });
+        setGdriveUiState({ status: 'synced', error: null, conflict: null });
+        store.showToast('Google Drive conectado y actualizado con tus últimos cambios.');
+        return;
+      }
+
+      // IN_SYNC
+      saveGdriveConfig({
+        ...updatedCfg,
+        fileId: remoteMeta.id,
+        lastSyncAt: new Date().toISOString(),
+        lastRemoteUpdatedAt: remoteData?.meta?.updatedAt || remoteMeta.modifiedTime || null
+      });
+      setGdriveUiState({ status: 'synced', error: null, conflict: null });
+      store.showToast('Google Drive conectado y sincronizado.');
+    } catch (err) {
+      setGdriveUiState({
+        status: 'error',
+        error: err.message || 'No se pudo conectar con Google Drive.'
+      });
+    }
+  }
+
+  function scheduleDriveAutoSync() {
+    const cfg = loadGdriveConfig();
+    if (!cfg.autoSync || !hasValidGdriveToken()) return;
+    if (store.getUi().gdrive?.status === 'conflict') return;
+    setGdriveUiState({ status: 'pending', error: null });
+    if (gdriveAutoSyncTimer) clearTimeout(gdriveAutoSyncTimer);
+    gdriveAutoSyncTimer = setTimeout(() => {
+      pushToGoogleDrive({ silent: true });
+    }, 2500);
+  }
+
+  function disconnectGoogleDrive() {
+    if (gdriveAutoSyncTimer) clearTimeout(gdriveAutoSyncTimer);
+    clearGdriveSessionToken();
+    setGdriveUiState({ status: 'disconnected', error: null, conflict: null });
+    store.showToast('Sesión de Google Drive desconectada.');
+  }
+
+  async function handleOptionsXlsxFile(file) {
+    try {
+      const buf = await file.arrayBuffer();
+      const prevRows = store.getData().options.rows || [];
+      const parsed = await parseOptionsTrackerXlsx(buf, prevRows);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      store.updateData((d) => {
+        d.options.lastUploadName = file.name;
+        d.options.lastUploadAt = todayIso;
+        d.options.columns = parsed.columns;
+        d.options.rows = parsed.rows;
+      });
+      store.updateUi((u) => {
+        u.optionsFilter.syncNotice = `${parsed.stats.total} operaciones procesadas desde "${parsed.sheetName}" (${parsed.stats.existingCount} ya registradas, ${parsed.stats.newCount} nuevas).`;
+        u.toast = { type: 'success', message: `Plantilla de Opciones sincronizada (${parsed.stats.total} oper.)` };
+      });
+    } catch (err) {
+      store.showToast(err.message || 'Error al procesar el archivo Excel de Opciones.', 'error');
+    }
+  }
+
+  async function handleDividendsXlsxFile(file) {
+    try {
+      const buf = await file.arrayBuffer();
+      const prevRows = store.getData().dividends.rows || [];
+      const parsed = await parseDividendsTrackerXlsx(buf, prevRows);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      store.updateData((d) => {
+        d.dividends.lastUploadName = file.name;
+        d.dividends.lastUploadAt = todayIso;
+        d.dividends.columns = parsed.columns;
+        d.dividends.rows = parsed.rows;
+      });
+      store.updateUi((u) => {
+        u.dividendsFilter.syncNotice = `${parsed.stats.total} registros sincronizados desde "${parsed.sheetName}" (${parsed.stats.existingCount} ya registrados, ${parsed.stats.newCount} nuevos).`;
+        u.toast = { type: 'success', message: `Plantilla de Dividendos sincronizada (${parsed.stats.total} filas)` };
+      });
+    } catch (err) {
+      store.showToast(err.message || 'Error al procesar el archivo Excel de Dividendos.', 'error');
+    }
+  }
+
+  // Delegación global de clics
+  mountNode.addEventListener('click', (e) => {
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl) {
+      if (store.getUi().openDropdown && !e.target.closest('.ag-dropdown-panel')) {
+        store.updateUi((u) => { u.openDropdown = null; });
+      }
+      return;
+    }
+
+    const action = actionEl.getAttribute('data-action');
+
+    if (action === 'toggle-dropdown') {
+      e.stopPropagation();
+      const id = actionEl.getAttribute('data-dropdown-id');
+      store.updateUi((u) => {
+        u.openDropdown = u.openDropdown === id ? null : id;
+      });
+      return;
+    }
+
+    if (action === 'switch-tab') {
+      hideTooltip();
+      const tab = actionEl.getAttribute('data-tab');
+      store.updateUi((u) => {
+        u.activeTab = tab;
+        u.openDropdown = null;
+      });
+      return;
+    }
+
+    if (action === 'set-global-currency') {
+      const currency = actionEl.getAttribute('data-currency');
+      store.updateData((d) => { d.meta.displayCurrency = currency; });
+      return;
+    }
+
+    if (action === 'toggle-theme') {
+      store.updateData((d) => {
+        d.meta.theme = d.meta.theme === 'light' ? 'dark' : 'light';
+      });
+      return;
+    }
+
+    // Google Drive Sync
+    if (action === 'open-gdrive-modal') {
+      store.updateUi((u) => {
+        u.openDropdown = null;
+        u.modal = { type: 'GDRIVE_SYNC' };
+      });
+      return;
+    }
+
+    if (action === 'gdrive-push-now') {
+      pushToGoogleDrive({ silent: false });
+      return;
+    }
+
+    if (action === 'gdrive-pull-now') {
+      pullFromGoogleDrive({ silent: false });
+      return;
+    }
+
+    if (action === 'gdrive-disconnect') {
+      disconnectGoogleDrive();
+      return;
+    }
+
+    if (action === 'gdrive-resolve-use-remote') {
+      const conflict = store.getUi().gdrive?.conflict;
+      if (!conflict?.remoteData) return;
+      const cfg = loadGdriveConfig();
+      const nowIso = new Date().toISOString();
+      saveGdriveConfig({
+        ...cfg,
+        fileId: conflict.remoteFileId || cfg.fileId,
+        lastSyncAt: nowIso,
+        lastRemoteUpdatedAt: conflict.remoteData?.meta?.updatedAt || conflict.remoteModifiedTime || nowIso
+      });
+      store.importFullJson(conflict.remoteData, { fromDrive: true });
+      setGdriveUiState({ status: 'synced', error: null, conflict: null });
+      return;
+    }
+
+    if (action === 'gdrive-resolve-use-local') {
+      setGdriveUiState({ conflict: null });
+      pushToGoogleDrive({ silent: false });
+      return;
+    }
+
+    if (action === 'copy-gdrive-origin' || action === 'copy-gdrive-mobile-link') {
+      const text = actionEl.getAttribute(action === 'copy-gdrive-origin' ? 'data-origin' : 'data-url') || '';
+      if (text && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(
+          () => store.showToast(action === 'copy-gdrive-origin' ? 'Origen copiado al portapapeles.' : 'Enlace móvil copiado al portapapeles.'),
+          () => store.showToast('No se pudo copiar automáticamente; cópialo manualmente.', 'info')
+        );
+      } else {
+        store.showToast('Portapapeles no disponible en este contexto.', 'info');
+      }
+      return;
+    }
+
+    if (action === 'download-app-html') {
+      const styleEl = document.getElementById('fm-core-styles');
+      const scriptEl = document.getElementById('fm-core-script');
+      if (!styleEl || !scriptEl) {
+        store.showToast('Descarga directa disponible desde la versión empaquetada.', 'info');
+        return;
+      }
+      const cleanHtml = [
+        '<!DOCTYPE html>',
+        '<html lang="es">',
+        '<head>',
+        '  <meta charset="UTF-8" />',
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
+        '  <title>Finance Manager — Gestión Patrimonial & Operativa Cuantitativa</title>',
+        '  <meta name="theme-color" content="#1B365D" />',
+        '  <meta name="apple-mobile-web-app-capable" content="yes" />',
+        '  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />',
+        '  <meta name="apple-mobile-web-app-title" content="Finance Manager" />',
+        "  <link rel=\"icon\" href=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231B365D'/><text x='16' y='21' text-anchor='middle' font-family='sans-serif' font-size='14' font-weight='bold' fill='white'>FM</text></svg>\" />",
+        '  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></scr' + 'ipt>',
+        '  <style id="fm-core-styles">',
+        styleEl.textContent || '',
+        '  </style>',
+        '</head>',
+        '<body class="m-0 p-0">',
+        '  <div id="app-shell" class="theme-dark"></div>',
+        '  <script id="fm-core-script">',
+        scriptEl.textContent || '',
+        '  </scr' + 'ipt>',
+        '</body>',
+        '</html>',
+        ''
+      ].join('\n');
+      downloadTextFile('index.html', cleanHtml, 'text/html;charset=utf-8');
+      store.updateUi((u) => {
+        u.openDropdown = null;
+        u.toast = { type: 'success', message: 'Descargado index.html listo para abrir o publicar en HTTPS.' };
+      });
+      return;
+    }
+
+    if (action === 'export-full-json') {
+      exportToJsonFile(`finance_manager_${new Date().toISOString().slice(0, 10)}.json`, store.getData());
+      store.updateUi((u) => { u.openDropdown = null; });
+      return;
+    }
+
+    if (action === 'reset-seed-data') {
+      store.updateUi((u) => { u.openDropdown = null; });
+      store.resetToSeed();
+      return;
+    }
+
+    // Dashboard: Activar/Desactivar las 4 tarjetas KPI superiores
+    if (action === 'toggle-dash-kpi') {
+      const kpiKey = actionEl.getAttribute('data-kpi');
+      store.updateData((d) => {
+        d.meta.dashboardKpis[kpiKey] = !d.meta.dashboardKpis[kpiKey];
+      });
+      return;
+    }
+
+    // Dashboard: Gráfico Unificado de Distribución
+    if (action === 'dist-select-all') {
+      const gp = computeGlobalPortfolio(store.getData());
+      const concept = store.getUi().distConcept;
+      store.updateUi((u) => {
+        u.distSelectedKeys[concept] = (gp.distributions[concept] || []).map((i) => i.key);
+      });
+      return;
+    }
+
+    if (action === 'dist-select-top5') {
+      const gp = computeGlobalPortfolio(store.getData());
+      store.updateUi((u) => {
+        u.distSelectedKeys.position = (gp.distributions.position || []).slice(0, 5).map((i) => i.key);
+      });
+      return;
+    }
+
+    if (action === 'set-bench-range') {
+      const r = actionEl.getAttribute('data-range');
+      store.updateUi((u) => { u.benchRange = r; });
+      return;
+    }
+
+    if (action === 'toggle-indicator') {
+      const ind = actionEl.getAttribute('data-indicator');
+      store.updateUi((u) => {
+        u.activeIndicators[ind] = !u.activeIndicators[ind];
+      });
+      return;
+    }
+
+    if (action === 'open-snapshot-modal') {
+      store.updateUi((u) => { u.modal = { type: 'ADD_SNAPSHOT' }; });
+      return;
+    }
+
+    if (action === 'set-income-range') {
+      const r = actionEl.getAttribute('data-range');
+      store.updateUi((u) => { u.incomeRange = r; });
+      return;
+    }
+
+    // Acciones
+    if (action === 'toggle-eq-kpi') {
+      const kpiKey = actionEl.getAttribute('data-kpi');
+      store.updateData((d) => {
+        d.equitiesConfig.visibleKpis[kpiKey] = !d.equitiesConfig.visibleKpis[kpiKey];
+      });
+      return;
+    }
+
+    if (action === 'sync-official-quotes') {
+      syncOfficialQuotes(false);
+      return;
+    }
+
+    if (action === 'open-quotes-config-modal') {
+      store.updateUi((u) => { u.modal = { type: 'QUOTES_FEED_CONFIG' }; });
+      return;
+    }
+
+    if (action === 'set-eq-mv-mode') {
+      const mode = actionEl.getAttribute('data-mode');
+      store.updateData((d) => { d.equitiesConfig.marketValueMode = mode; });
+      return;
+    }
+
+    if (action === 'sort-eq-column') {
+      const colKey = actionEl.getAttribute('data-col');
+      const isTextCol = colKey === 'ticker' || colKey === 'sector' || colKey === 'currency' || colKey === 'broker';
+      store.updateUi((u) => {
+        const cur = u.eqSort || { key: 'marketValue', dir: 'desc' };
+        if (cur.key === colKey) {
+          u.eqSort = { key: colKey, dir: cur.dir === 'asc' ? 'desc' : 'asc' };
+        } else {
+          u.eqSort = { key: colKey, dir: isTextCol ? 'asc' : 'desc' };
+        }
+      });
+      return;
+    }
+
+    if (action === 'open-add-equity-modal') {
+      store.updateUi((u) => { u.modal = { type: 'ADD_EQUITY', pre2027: true }; });
+      return;
+    }
+
+    if (action === 'open-update-equity-modal') {
+      const id = actionEl.getAttribute('data-id');
+      store.updateUi((u) => { u.modal = { type: 'UPDATE_EQUITY', id, subMode: 'ADD_LOT', pre2027: false }; });
+      return;
+    }
+
+    if (action === 'set-update-eq-mode') {
+      const mode = actionEl.getAttribute('data-mode');
+      const pos = store.getData().equities.find((p) => p.id === store.getUi().modal?.id);
+      store.updateUi((u) => {
+        if (u.modal) {
+          u.modal.subMode = mode;
+          u.modal.pre2027 = mode === 'EDIT_DIRECT' ? Boolean(pos?.pre2027) : false;
+        }
+      });
+      return;
+    }
+
+    if (action === 'delete-equity') {
+      const id = actionEl.getAttribute('data-id');
+      store.updateUi((u) => { u.modal = { type: 'CONFIRM_DELETE_EQUITY', id }; });
+      return;
+    }
+
+    if (action === 'confirm-delete-equity') {
+      const id = actionEl.getAttribute('data-id');
+      const pos = store.getData().equities.find((p) => p.id === id);
+      if (!pos) {
+        store.updateUi((u) => { u.modal = null; });
+        return;
+      }
+      store.mutateEquitiesWithUndo(`Eliminación de ${pos.ticker}`, (d) => {
+        d.equities = d.equities.filter((p) => p.id !== id);
+      });
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: `${pos.ticker} eliminada de la cartera (puedes usar ↶ Deshacer).` };
+      });
+      return;
+    }
+
+    if (action === 'undo-equity-change') {
+      store.undoLastEquityChange();
+      return;
+    }
+
+    if (action === 'set-eq-range') {
+      const r = actionEl.getAttribute('data-range');
+      store.updateUi((u) => { u.eqRange = r; });
+      return;
+    }
+
+    if (action === 'toggle-eq-indicator') {
+      const ind = actionEl.getAttribute('data-indicator');
+      store.updateUi((u) => {
+        u.eqIndicators[ind] = !u.eqIndicators[ind];
+      });
+      return;
+    }
+
+    if (action === 'export-equities-csv') {
+      const gp = computeGlobalPortfolio(store.getData());
+      const csv = serializeToCsv(
+        [
+          { key: 'ticker', label: 'Ticker' },
+          { key: 'name', label: 'Name' },
+          { key: 'sector', label: 'Sector' },
+          { key: 'shares', label: 'Shares' },
+          { key: 'avgPrice', label: 'AvgPrice' },
+          { key: 'currentPrice', label: 'CurrentPrice' },
+          { key: 'currency', label: 'Currency' },
+          { key: 'broker', label: 'Broker' },
+          { key: 'purchaseDateLabel', label: 'PurchaseDate' }
+        ],
+        gp.equities.sortedPositions.map((p) => ({
+          ...p,
+          purchaseDateLabel: p.pre2027 || !p.purchaseDate ? 'Compra anterior a 2027' : p.purchaseDate
+        }))
+      );
+      downloadTextFile('acciones_cartera.csv', csv, 'text/csv;charset=utf-8');
+      return;
+    }
+
+    // Bitcoin
+    if (action === 'sort-btc-column') {
+      const colKey = actionEl.getAttribute('data-col');
+      const isTextCol = colKey === 'type' || colKey === 'date' || colKey === 'currency' || colKey === 'custody' || colKey === 'notes';
+      store.updateUi((u) => {
+        const curSort = u.btcSort || { key: 'date', dir: 'desc' };
+        if (curSort.key === colKey) {
+          u.btcSort = { key: colKey, dir: curSort.dir === 'asc' ? 'desc' : 'asc' };
+        } else {
+          u.btcSort = { key: colKey, dir: isTextCol ? 'asc' : 'desc' };
+        }
+      });
+      return;
+    }
+
+    if (action === 'open-btc-tx-modal') {
+      store.updateUi((u) => { u.modal = { type: 'BTC_TX', pre2027: false }; });
+      return;
+    }
+
+    if (action === 'edit-btc-tx') {
+      const id = actionEl.getAttribute('data-id');
+      const tx = store.getData().bitcoin.transactions.find((t) => t.id === id);
+      store.updateUi((u) => { u.modal = { type: 'BTC_TX', id, pre2027: Boolean(tx?.pre2027) }; });
+      return;
+    }
+
+    if (action === 'delete-btc-tx') {
+      const id = actionEl.getAttribute('data-id');
+      store.updateData((d) => {
+        d.bitcoin.transactions = d.bitcoin.transactions.filter((t) => t.id !== id);
+      });
+      store.showToast('Operación de Bitcoin eliminada.');
+      return;
+    }
+
+    if (action === 'export-btc-csv') {
+      const txs = store.getData().bitcoin.transactions;
+      const csv = serializeToCsv(
+        [
+          { key: 'type', label: 'Tipo' },
+          { key: 'dateLabel', label: 'Fecha' },
+          { key: 'amountBtc', label: 'BTC' },
+          { key: 'unitPrice', label: 'PrecioUnitario' },
+          { key: 'currency', label: 'Divisa' },
+          { key: 'fee', label: 'Comision' },
+          { key: 'custody', label: 'Custodia' },
+          { key: 'notes', label: 'Notas' }
+        ],
+        txs.map((t) => ({ ...t, dateLabel: t.pre2027 || !t.date ? 'Anterior a 2027' : t.date }))
+      );
+      downloadTextFile('bitcoin_operaciones.csv', csv, 'text/csv;charset=utf-8');
+      return;
+    }
+
+    // Liquidez
+    if (action === 'open-cash-modal') {
+      store.updateUi((u) => { u.modal = { type: 'CASH_ACCOUNT' }; });
+      return;
+    }
+
+    if (action === 'edit-cash-account') {
+      const id = actionEl.getAttribute('data-id');
+      store.updateUi((u) => { u.modal = { type: 'CASH_ACCOUNT', id }; });
+      return;
+    }
+
+    if (action === 'quick-adjust-cash') {
+      const id = actionEl.getAttribute('data-id');
+      const acc = store.getData().liquidity.find((a) => a.id === id);
+      if (!acc) return;
+      store.updateUi((u) => {
+        u.modal = {
+          type: 'QUICK_NUMBER',
+          target: 'CASH_BALANCE',
+          id,
+          title: `Ajuste Manual · ${acc.broker}`,
+          label: `Nuevo saldo efectivo (${acc.currency}) en ${acc.accountName}`,
+          initialValue: formatNumberEU(acc.balance, 2),
+          hint: 'Actualiza aquí manualmente tras cobrar/pagar primas de opciones o dividendos.'
+        };
+      });
+      return;
+    }
+
+    if (action === 'sort-liq-column') {
+      const colKey = actionEl.getAttribute('data-col');
+      const isTextCol = colKey === 'broker' || colKey === 'accountName' || colKey === 'currency' || colKey === 'lastUpdated' || colKey === 'notes';
+      store.updateUi((u) => {
+        const curSort = u.liqSort || { key: 'eurValue', dir: 'desc' };
+        if (curSort.key === colKey) {
+          u.liqSort = { key: colKey, dir: curSort.dir === 'asc' ? 'desc' : 'asc' };
+        } else {
+          u.liqSort = { key: colKey, dir: isTextCol ? 'asc' : 'desc' };
+        }
+      });
+      return;
+    }
+
+    if (action === 'delete-cash-account') {
+      const id = actionEl.getAttribute('data-id');
+      store.updateUi((u) => { u.modal = { type: 'CONFIRM_DELETE_CASH_ACCOUNT', id }; });
+      return;
+    }
+
+    if (action === 'confirm-delete-cash-account') {
+      const id = actionEl.getAttribute('data-id');
+      const acc = store.getData().liquidity.find((a) => a.id === id);
+      if (!acc) {
+        store.updateUi((u) => { u.modal = null; });
+        return;
+      }
+      store.mutateLiquidityWithUndo(`Eliminación de ${acc.broker}`, (d) => {
+        d.liquidity = d.liquidity.filter((a) => a.id !== id);
+      });
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: `${acc.broker} (${acc.accountName}) eliminada (puedes usar ↶ Deshacer).` };
+      });
+      return;
+    }
+
+    if (action === 'undo-liquidity-change') {
+      store.undoLastLiquidityChange();
+      return;
+    }
+
+    if (action === 'export-liquidity-csv') {
+      const csv = serializeToCsv(
+        [
+          { key: 'broker', label: 'Broker' },
+          { key: 'accountName', label: 'Cuenta' },
+          { key: 'currency', label: 'Divisa' },
+          { key: 'balance', label: 'Saldo' },
+          { key: 'apy', label: 'TAE' },
+          { key: 'lastUpdated', label: 'Actualizado' }
+        ],
+        store.getData().liquidity
+      );
+      downloadTextFile('liquidez_cuentas.csv', csv, 'text/csv;charset=utf-8');
+      return;
+    }
+
+    // Opciones
+    if (action === 'sort-opt-column') {
+      const colKey = actionEl.getAttribute('data-col');
+      const numericCols = new Set(['I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AL', 'AM', 'AN', 'AP', 'AQ', 'AR', 'AS']);
+      const defaultDir = numericCols.has(colKey) ? 'desc' : 'asc';
+      store.updateUi((u) => {
+        const curSort = u.optSort || { key: null, dir: 'asc' };
+        if (curSort.key === colKey) {
+          u.optSort = { key: colKey, dir: curSort.dir === 'asc' ? 'desc' : 'asc' };
+        } else {
+          u.optSort = { key: colKey, dir: defaultDir };
+        }
+      });
+      return;
+    }
+
+    if (action === 'reset-options-filters') {
+      store.updateUi((u) => {
+        u.optionsFilter.month = 'ALL';
+        u.optionsFilter.ticker = 'ALL';
+        u.optionsFilter.strategy = 'ALL';
+        u.optionsFilter.status = 'ALL';
+      });
+      return;
+    }
+
+    if (action === 'opt-cols-preset') {
+      const preset = actionEl.getAttribute('data-preset');
+      store.updateData((d) => {
+        d.options.mobileView = false;
+        if (preset === 'ALL') d.options.visibleColumns = d.options.columns.map(([k]) => k);
+        else if (preset === 'COMPACT') d.options.visibleColumns = ['B', 'C', 'E', 'F', 'G', 'H', 'K', 'L', 'O', 'U', 'Y', 'Z', 'AB', 'AD'];
+        else d.options.visibleColumns = [...DEFAULT_OPTIONS_VISIBLE_COLS];
+      });
+      return;
+    }
+
+    if (action === 'export-options-csv') {
+      const d = store.getData();
+      const headers = d.options.columns.map(([key, label]) => ({ key, label: label.replace(/\n/g, ' ') }));
+      const csv = serializeToCsv(headers, d.options.rows);
+      downloadTextFile('tracker_options_export.csv', csv, 'text/csv;charset=utf-8');
+      return;
+    }
+
+    // Dividendos
+    if (action === 'sort-div-column') {
+      const colKey = actionEl.getAttribute('data-col');
+      const numericCols = new Set(['G', 'H', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X']);
+      const defaultDir = numericCols.has(colKey) ? 'desc' : 'asc';
+      store.updateUi((u) => {
+        const curSort = u.divSort || { key: null, dir: 'asc' };
+        if (curSort.key === colKey) {
+          u.divSort = { key: colKey, dir: curSort.dir === 'asc' ? 'desc' : 'asc' };
+        } else {
+          u.divSort = { key: colKey, dir: defaultDir };
+        }
+      });
+      return;
+    }
+
+    if (action === 'reset-dividends-filters') {
+      store.updateUi((u) => {
+        u.dividendsFilter.month = 'ALL';
+        u.dividendsFilter.ticker = 'ALL';
+        u.dividendsFilter.stage = 'ALL';
+        u.dividendsFilter.inPortfolio = 'ALL';
+      });
+      return;
+    }
+
+    if (action === 'div-cols-preset') {
+      const preset = actionEl.getAttribute('data-preset');
+      store.updateData((d) => {
+        d.dividends.mobileView = false;
+        if (preset === 'ALL') d.dividends.visibleColumns = d.dividends.columns.map(([k]) => k);
+        else if (preset === 'COMPACT') d.dividends.visibleColumns = ['B', 'C', 'D', 'E', 'G', 'I', 'J', 'K', 'M', 'N', 'W', 'X'];
+        else d.dividends.visibleColumns = [...DEFAULT_DIVIDENDS_VISIBLE_COLS];
+      });
+      return;
+    }
+
+    if (action === 'export-dividends-csv') {
+      const d = store.getData();
+      const headers = d.dividends.columns.map(([key, label]) => ({ key, label }));
+      const csv = serializeToCsv(headers, d.dividends.rows);
+      downloadTextFile('tracker_dividends_export.csv', csv, 'text/csv;charset=utf-8');
+      return;
+    }
+
+    // Cerrar modales
+    if (action === 'close-modal') {
+      store.updateUi((u) => { u.modal = null; });
+      return;
+    }
+    if (action === 'backdrop-close-modal' && e.target === actionEl) {
+      store.updateUi((u) => { u.modal = null; });
+      return;
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const ui = store.getUi();
+      if (ui.modal || ui.openDropdown) {
+        store.updateUi((u) => {
+          u.modal = null;
+          u.openDropdown = null;
+        });
+      }
+    }
+  });
+
+  // Delegación de cambios en selects, checkboxes e inputs de archivo
+  mountNode.addEventListener('change', async (e) => {
+    const el = e.target;
+
+    // Dashboard selects
+    if (el.id === 'dash-global-kpi-period') {
+      hideTooltip();
+      const val = el.value;
+      if (val && val !== 'CUSTOM') {
+        store.updateData((d) => {
+          d.meta.dashboardKpiPeriods = {
+            returnPerf: val,
+            netIncome: val,
+            maxDrawdown: val
+          };
+        });
+      }
+      return;
+    }
+
+    if (el.getAttribute('data-action') === 'set-dash-card-period') {
+      hideTooltip();
+      const kpi = el.getAttribute('data-kpi');
+      const val = el.value;
+      store.updateData((d) => {
+        d.meta.dashboardKpiPeriods[kpi] = val;
+      });
+      return;
+    }
+
+    if (el.id === 'dist-concept-select') {
+      const nextConcept = el.value;
+      const gp = computeGlobalPortfolio(store.getData());
+      store.updateUi((u) => {
+        u.distConcept = nextConcept;
+        if (!Array.isArray(u.distSelectedKeys[nextConcept]) || !u.distSelectedKeys[nextConcept].length) {
+          u.distSelectedKeys[nextConcept] = (gp.distributions[nextConcept] || []).map((i) => i.key);
+        }
+      });
+      return;
+    }
+
+    if (el.id === 'bench-horizon-select') {
+      store.updateData((d) => { d.meta.benchmarkHorizon = el.value; });
+      return;
+    }
+
+    if (el.id === 'income-ref-year-select') {
+      store.updateData((d) => { d.meta.incomeRefYear = el.value; });
+      return;
+    }
+
+    if (el.getAttribute('data-action') === 'change-irpf-mode') {
+      store.updateData((d) => { d.meta.irpfMode = el.value === 'FLAT_21' ? 'FLAT_21' : 'PROGRESSIVE'; });
+      store.showToast(el.value === 'FLAT_21' ? 'IRPF opciones: tipo fijo 21 %.' : 'IRPF opciones: escala progresiva del ahorro (19–30 %).');
+      return;
+    }
+
+    const action = el.getAttribute('data-action');
+
+    if (action === 'dist-toggle-key') {
+      const key = el.getAttribute('data-key');
+      const concept = store.getUi().distConcept;
+      const gp = computeGlobalPortfolio(store.getData());
+      const allKeys = (gp.distributions[concept] || []).map((i) => i.key);
+      store.updateUi((u) => {
+        const curList = Array.isArray(u.distSelectedKeys[concept]) ? [...u.distSelectedKeys[concept]] : [...allKeys];
+        if (el.checked) {
+          if (!curList.includes(key)) curList.push(key);
+        } else {
+          const idx = curList.indexOf(key);
+          if (idx >= 0) curList.splice(idx, 1);
+        }
+        u.distSelectedKeys[concept] = curList;
+      });
+      return;
+    }
+
+    if (action === 'eq-toggle-col') {
+      const col = el.getAttribute('data-col');
+      store.updateData((d) => {
+        const set = new Set(d.equitiesConfig.visibleColumns);
+        if (el.checked) set.add(col);
+        else if (set.size > 1) set.delete(col);
+        d.equitiesConfig.visibleColumns = Array.from(set);
+      });
+      return;
+    }
+
+    if (action === 'toggle-modal-pre2027') {
+      store.updateUi((u) => {
+        if (u.modal) u.modal.pre2027 = el.checked;
+      });
+      return;
+    }
+
+    if (action === 'toggle-options-mobile') {
+      store.updateData((d) => { d.options.mobileView = el.checked; });
+      return;
+    }
+
+    if (action === 'opt-toggle-col') {
+      const col = el.getAttribute('data-col');
+      store.updateData((d) => {
+        const baseCols = d.options.mobileView ? MOBILE_OPTIONS_COLS : d.options.visibleColumns;
+        const set = new Set(baseCols);
+        if (el.checked) set.add(col);
+        else if (set.size > 1) set.delete(col);
+        d.options.mobileView = false;
+        d.options.visibleColumns = Array.from(set);
+      });
+      return;
+    }
+
+    if (action === 'toggle-dividends-mobile') {
+      store.updateData((d) => { d.dividends.mobileView = el.checked; });
+      return;
+    }
+
+    if (action === 'div-toggle-col') {
+      const col = el.getAttribute('data-col');
+      store.updateData((d) => {
+        const baseCols = d.dividends.mobileView ? MOBILE_DIVIDENDS_COLS : d.dividends.visibleColumns;
+        const set = new Set(baseCols);
+        if (el.checked) set.add(col);
+        else if (set.size > 1) set.delete(col);
+        d.dividends.mobileView = false;
+        d.dividends.visibleColumns = Array.from(set);
+      });
+      return;
+    }
+
+    // Filtros Opciones
+    if (el.id === 'opt-filter-month') {
+      store.updateUi((u) => { u.optionsFilter.month = el.value; u.optionsFilter.expandedMobileRow = null; });
+      return;
+    }
+    if (el.id === 'opt-filter-ticker') {
+      store.updateUi((u) => { u.optionsFilter.ticker = el.value; u.optionsFilter.expandedMobileRow = null; });
+      return;
+    }
+    if (el.id === 'opt-filter-strategy') {
+      store.updateUi((u) => { u.optionsFilter.strategy = el.value; u.optionsFilter.expandedMobileRow = null; });
+      return;
+    }
+    if (el.id === 'opt-filter-status') {
+      store.updateUi((u) => { u.optionsFilter.status = el.value; u.optionsFilter.expandedMobileRow = null; });
+      return;
+    }
+
+    // Filtros Dividendos
+    if (el.id === 'div-filter-month') {
+      store.updateUi((u) => { u.dividendsFilter.month = el.value; u.dividendsFilter.expandedMobileRow = null; });
+      return;
+    }
+    if (el.id === 'div-filter-ticker') {
+      store.updateUi((u) => { u.dividendsFilter.ticker = el.value; u.dividendsFilter.expandedMobileRow = null; });
+      return;
+    }
+    if (el.id === 'div-filter-stage') {
+      store.updateUi((u) => { u.dividendsFilter.stage = el.value; u.dividendsFilter.expandedMobileRow = null; });
+      return;
+    }
+    if (el.id === 'div-filter-inport') {
+      store.updateUi((u) => { u.dividendsFilter.inPortfolio = el.value; u.dividendsFilter.expandedMobileRow = null; });
+      return;
+    }
+
+    // Subida de archivos (Excel Opciones, Excel Dividendos, JSON completo, CSV Acciones, CSV Cierres oficiales)
+    if (action === 'upload-options-xlsx' && el.files?.[0]) {
+      await handleOptionsXlsxFile(el.files[0]);
+      el.value = '';
+      return;
+    }
+
+    if (action === 'upload-dividends-xlsx' && el.files?.[0]) {
+      await handleDividendsXlsxFile(el.files[0]);
+      el.value = '';
+      return;
+    }
+
+    if (action === 'import-full-json' && el.files?.[0]) {
+      try {
+        const txt = await el.files[0].text();
+        const obj = JSON.parse(txt);
+        store.updateUi((u) => { u.openDropdown = null; });
+        store.importFullJson(obj);
+      } catch {
+        store.showToast('Archivo JSON inválido.', 'error');
+      }
+      el.value = '';
+      return;
+    }
+
+    if (action === 'import-equities-csv' && el.files?.[0]) {
+      try {
+        const txt = await el.files[0].text();
+        const rows = parseCsvText(txt);
+        const mapped = mapCsvRowsToEquities(rows);
+        if (!mapped.length) throw new Error('No se detectaron filas válidas con columna Ticker.');
+        store.mutateEquitiesWithUndo(`Importación CSV (${mapped.length} acc.)`, (d) => {
+          d.equities.push(...mapped);
+          applyLocalOfficialQuotesToEquities(d);
+        });
+        store.showToast(`${mapped.length} acciones importadas desde CSV.`);
+      } catch (err) {
+        store.showToast(err.message || 'Error al importar CSV de acciones.', 'error');
+      }
+      el.value = '';
+      return;
+    }
+
+    if (action === 'import-official-quotes-csv' && el.files?.[0]) {
+      try {
+        const txt = await el.files[0].text();
+        const rows = parseCsvText(txt);
+        const quotesMap = mapCsvRowsToOfficialQuotes(rows);
+        const count = Object.keys(quotesMap).length;
+        if (!count) throw new Error('No se detectaron cierres válidos (requiere Ticker y Precio/PrevClose).');
+        store.updateData((d) => {
+          d.equitiesConfig.officialQuotes = {
+            ...(d.equitiesConfig.officialQuotes || {}),
+            ...quotesMap
+          };
+          applyLocalOfficialQuotesToEquities(d);
+        });
+        store.updateUi((u) => {
+          u.modal = null;
+          u.toast = { type: 'success', message: `${count} cotizaciones oficiales de cierre importadas.` };
+        });
+      } catch (err) {
+        store.showToast(err.message || 'Error al importar CSV de cotizaciones.', 'error');
+      }
+      el.value = '';
+    }
+  });
+
+  // Buscador instantáneo y previsualización en vivo de cierre oficial en modal de Alta
+  mountNode.addEventListener('input', (e) => {
+    if (e.target.id === 'eq-search-input') {
+      store.updateUi((u) => { u.eqSearch = e.target.value; });
+      return;
+    }
+    if (e.target.id === 'add-eq-ticker-input') {
+      const previewEl = mountNode.querySelector('#add-eq-quote-preview');
+      if (!previewEl) return;
+      const tk = e.target.value.toUpperCase().trim();
+      if (!tk) {
+        previewEl.textContent = 'Introduce un ticker para consultar cierre oficial';
+        previewEl.style.color = 'var(--ag-primary)';
+        return;
+      }
+      const q = resolveLocalOfficialPrevClose(tk, store.getData());
+      if (q && q.price > 0) {
+        previewEl.textContent = `${formatCurrencyEU(q.price, q.currency || 'USD')} · Cierre ${formatDateEU(q.date)} (${q.source})`;
+        previewEl.style.color = 'var(--ag-positive)';
+      } else {
+        previewEl.textContent = `Sin cierre local para ${tk} (se sincronizará vía Feed o ref. compra)`;
+        previewEl.style.color = 'var(--ag-amber)';
+      }
+    }
+  });
+
+  // Envío de formularios de Modales
+  mountNode.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const fd = new FormData(form);
+
+    if (form.id === 'form-add-equity') {
+      const ticker = String(fd.get('ticker') || '').toUpperCase().trim();
+      if (!ticker) return;
+      const shares = Math.max(0.0001, parseNumberFlexible(fd.get('shares')));
+      const avgPrice = Math.max(0, parseNumberFlexible(fd.get('avgPrice')));
+      const currency = String(fd.get('currency') || 'EUR').toUpperCase();
+      const broker = String(fd.get('broker') || 'Interactive Brokers').trim();
+      const sector = String(fd.get('sector') || 'Renta Variable').trim();
+      const name = String(fd.get('name') || ticker).trim();
+      const pre2027 = fd.get('pre2027') !== null;
+      const purchaseDate = pre2027 ? null : String(fd.get('purchaseDate') || '2027-01-15');
+
+      const resolved = resolveLocalOfficialPrevClose(ticker, store.getData());
+      const officialPrice = resolved && resolved.price > 0 ? resolved.price : avgPrice;
+      const prevCloseDate = resolved?.date || null;
+      const quoteSource = resolved?.source || 'Pendiente feed oficial (ref. compra)';
+      const quoteStatus = resolved && resolved.price > 0 ? 'OFFICIAL' : 'PENDING';
+
+      store.mutateEquitiesWithUndo(`Alta de ${ticker}`, (d) => {
+        d.equities.push({
+          id: `eq-${Date.now()}`,
+          ticker,
+          name,
+          sector,
+          shares,
+          avgPrice,
+          currentPrice: officialPrice,
+          prevCloseDate,
+          quoteExchange: resolved?.exchange || '',
+          quoteSource,
+          quoteStatus,
+          currency,
+          broker,
+          purchaseDate,
+          pre2027,
+          realizedPnlLocal: 0,
+          lots: [{ date: purchaseDate, pre2027, shares, price: avgPrice, currency, broker }]
+        });
+      });
+
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = {
+          type: 'success',
+          message: quoteStatus === 'OFFICIAL'
+            ? `Acción ${ticker} añadida con cierre oficial (${formatCurrencyEU(officialPrice, currency)}).`
+            : `Acción ${ticker} añadida (pendiente de cierre oficial externo).`
+        };
+      });
+
+      // Intentar sincronización en vivo si hay API configurada
+      syncSingleTickerLiveIfConfigured(ticker);
+      return;
+    }
+
+    if (form.id === 'form-update-equity') {
+      const id = form.getAttribute('data-id');
+      const subMode = form.getAttribute('data-submode');
+      const pre2027 = fd.get('pre2027') !== null;
+      const purchaseDate = pre2027 ? null : String(fd.get('purchaseDate') || '2027-03-01');
+      const existingPos = store.getData().equities.find((p) => p.id === id);
+      if (!existingPos) return;
+
+      const label = subMode === 'ADD_LOT'
+        ? `Compra adicional en ${existingPos.ticker}`
+        : `Edición de ${existingPos.ticker}`;
+
+      store.mutateEquitiesWithUndo(label, (d) => {
+        const pos = d.equities.find((p) => p.id === id);
+        if (!pos) return;
+        if (subMode === 'ADD_LOT') {
+          const addShares = Math.max(0, parseNumberFlexible(fd.get('shares')));
+          const lotPrice = Math.max(0, parseNumberFlexible(fd.get('price')));
+          const lotCur = String(fd.get('currency') || pos.currency).toUpperCase();
+          const lotBroker = String(fd.get('broker') || pos.broker).trim();
+
+          const priceInPosCur = convertCurrency(lotPrice, lotCur, pos.currency, d.meta.usdToEur);
+          const totalShares = pos.shares + addShares;
+          const weightedAvg = totalShares > 0 ? (pos.shares * pos.avgPrice + addShares * priceInPosCur) / totalShares : pos.avgPrice;
+
+          pos.shares = totalShares;
+          pos.avgPrice = weightedAvg;
+          pos.broker = lotBroker;
+          pos.pre2027 = pre2027;
+          pos.purchaseDate = purchaseDate;
+          if (!Array.isArray(pos.lots)) pos.lots = [];
+          pos.lots.push({ date: purchaseDate, pre2027, shares: addShares, price: lotPrice, currency: lotCur, broker: lotBroker });
+        } else {
+          pos.name = String(fd.get('name') || pos.name).trim();
+          pos.sector = String(fd.get('sector') || pos.sector).trim();
+          pos.shares = Math.max(0, parseNumberFlexible(fd.get('shares')));
+          pos.avgPrice = Math.max(0, parseNumberFlexible(fd.get('avgPrice')));
+          pos.currency = String(fd.get('currency') || pos.currency).toUpperCase();
+          pos.broker = String(fd.get('broker') || pos.broker).trim();
+          pos.pre2027 = pre2027;
+          pos.purchaseDate = purchaseDate;
+          pos.lots = [{ date: purchaseDate, pre2027, shares: pos.shares, price: pos.avgPrice, currency: pos.currency, broker: pos.broker }];
+        }
+        applyLocalOfficialQuotesToEquities(d);
+      });
+
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: `${existingPos.ticker} actualizada (puedes usar ↶ Deshacer).` };
+      });
+      return;
+    }
+
+    if (form.id === 'form-quotes-config') {
+      const provider = String(fd.get('provider') || 'BUILTIN');
+      const apiKey = String(fd.get('apiKey') || '').trim();
+      store.updateData((d) => {
+        d.equitiesConfig.quotesConfig = { provider, apiKey };
+      });
+      store.updateUi((u) => { u.modal = null; });
+      syncOfficialQuotes(false);
+      return;
+    }
+
+    if (form.id === 'form-quick-number') {
+      const target = form.getAttribute('data-target');
+      const id = form.getAttribute('data-id');
+      const numVal = parseNumberFlexible(fd.get('value'));
+      if (target !== 'CASH_BALANCE' || numVal < 0) return;
+
+      const acc = store.getData().liquidity.find((a) => a.id === id);
+      if (!acc) return;
+      store.mutateLiquidityWithUndo(`Ajuste saldo ${acc.broker}`, (d) => {
+        const item = d.liquidity.find((a) => a.id === id);
+        if (item) {
+          item.balance = Math.max(0, numVal);
+          item.lastUpdated = new Date().toISOString().slice(0, 10);
+        }
+      });
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: 'Saldo actualizado en tiempo real.' };
+      });
+      return;
+    }
+
+    if (form.id === 'form-btc-tx') {
+      const id = form.getAttribute('data-id');
+      const type = String(fd.get('type') || 'BUY').toUpperCase();
+      const amountBtc = Math.max(0.00000001, parseNumberFlexible(fd.get('amountBtc')));
+      const unitPrice = Math.max(0, parseNumberFlexible(fd.get('unitPrice')));
+      const currency = String(fd.get('currency') || 'EUR').toUpperCase();
+      const fee = Math.max(0, parseNumberFlexible(fd.get('fee')));
+      const custody = String(fd.get('custody') || 'Cold Wallet').trim();
+      const notes = String(fd.get('notes') || '').trim();
+      const pre2027 = fd.get('pre2027') !== null;
+      const date = pre2027 ? null : String(fd.get('date') || '2027-04-01');
+
+      store.updateData((d) => {
+        const txObj = {
+          id: id || `btc-${Date.now()}`,
+          type,
+          date,
+          pre2027,
+          amountBtc,
+          unitPrice,
+          currency,
+          fxToEur: currency === 'USD' ? d.meta.usdToEur : 1,
+          fee,
+          custody,
+          notes
+        };
+        if (id) {
+          const idx = d.bitcoin.transactions.findIndex((t) => t.id === id);
+          if (idx >= 0) d.bitcoin.transactions[idx] = txObj;
+        } else {
+          d.bitcoin.transactions.push(txObj);
+        }
+      });
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: 'Operación de Bitcoin registrada.' };
+      });
+      return;
+    }
+
+    if (form.id === 'form-cash-account') {
+      const id = form.getAttribute('data-id');
+      const broker = String(fd.get('broker') || '').trim();
+      const accountName = String(fd.get('accountName') || '').trim();
+      const currency = String(fd.get('currency') || 'EUR').toUpperCase();
+      const balance = Math.max(0, parseNumberFlexible(fd.get('balance')));
+      const apy = Math.max(0, parseNumberFlexible(fd.get('apy')));
+      const lastUpdated = String(fd.get('lastUpdated') || new Date().toISOString().slice(0, 10));
+      const notes = String(fd.get('notes') || '').trim();
+
+      store.mutateLiquidityWithUndo(id ? `Edición ${broker}` : `Alta ${broker}`, (d) => {
+        const accObj = {
+          id: id || `cash-${Date.now()}`,
+          broker,
+          accountName,
+          currency,
+          balance,
+          apy,
+          lastUpdated,
+          notes
+        };
+        if (id) {
+          const idx = d.liquidity.findIndex((a) => a.id === id);
+          if (idx >= 0) d.liquidity[idx] = accObj;
+        } else {
+          d.liquidity.push(accObj);
+        }
+      });
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: 'Cuenta de liquidez guardada (puedes usar ↶ Deshacer).' };
+      });
+      return;
+    }
+
+    if (form.id === 'form-gdrive-config') {
+      const clientId = String(fd.get('clientId') || '').trim();
+      const autoSync = fd.get('autoSync') !== null;
+      connectAndSyncGoogleDrive(clientId, autoSync);
+      return;
+    }
+
+    if (form.id === 'form-add-snapshot') {
+      const date = String(fd.get('date') || '');
+      if (date < '2027-01-01') {
+        store.showToast('La fecha debe ser igual o posterior al 01/01/2027.', 'error');
+        return;
+      }
+      const pt = {
+        date,
+        portfolio: parseNumberFlexible(fd.get('portfolio')) || 100,
+        equities: parseNumberFlexible(fd.get('equities')) || 100,
+        sp500: parseNumberFlexible(fd.get('sp500')) || 100,
+        msciWorld: parseNumberFlexible(fd.get('msciWorld')) || 100,
+        nasdaq100: parseNumberFlexible(fd.get('nasdaq100')) || 100
+      };
+      store.updateData((d) => {
+        const idx = d.performanceSeries.findIndex((s) => s.date === date);
+        if (idx >= 0) d.performanceSeries[idx] = pt;
+        else {
+          d.performanceSeries.push(pt);
+          d.performanceSeries.sort((a, b) => a.date.localeCompare(b.date));
+        }
+      });
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: `Corte Base 100 (${date}) registrado.` };
+      });
+    }
+  });
+
+  bindDeclarativeTooltips(mountNode);
+  store.subscribe(render);
+  store.onUserDataChange(scheduleDriveAutoSync);
+
+  // Redibujar gráficos SVG al redimensionar la ventana
+  let resizeRaf = null;
+  window.addEventListener('resize', () => {
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      const data = store.getData();
+      const ui = store.getUi();
+      if (ui.activeTab === 'dashboard') mountDashboardCharts(mountNode, data, ui);
+      else if (ui.activeTab === 'equities') mountEquitiesCharts(mountNode, data, ui);
+    });
+  });
+
+  render();
+
+  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    syncOfficialFx12Cet();
+    scheduleDaily12CetFx();
+    syncBitcoinHourlySpot();
+    scheduleHourlyBtcSync();
+  }
+
+  return store;
+}
