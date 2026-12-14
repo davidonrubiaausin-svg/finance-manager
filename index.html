@@ -1753,57 +1753,48 @@ function getAvailableKpiYears(state = {}) {
 
 /**
  * Filtra y normaliza Base 100 para un periodo KPI ('YTD' o año concreto >= '2027').
+ * Antes del 01/01/2027 devuelve hasData: false para dejar las tarjetas sin completar hasta el inicio de la medición.
  */
-function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode = '2027') {
-  const valid = rawSeries
-    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR)
-    .sort((a, b) => a.date.localeCompare(b.date));
+function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode = '2027', refDateIso = null) {
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const isExplicitYear = /^\d{4}$/.test(String(period)) && String(period) >= '2027';
 
-  if (!valid.length) {
-    return { points: [], hasData: false, startDate: BENCHMARK_START_FLOOR, endDate: BENCHMARK_START_FLOOR, label: period, effectiveYear: '2027' };
+  if (todayIso < BENCHMARK_START_FLOOR) {
+    return {
+      points: [],
+      hasData: false,
+      pre2027: true,
+      startDate: BENCHMARK_START_FLOOR,
+      endDate: todayIso,
+      label: isExplicitYear ? String(period) : 'Pendiente 2027',
+      effectiveYear: isExplicitYear ? String(period) : '2027'
+    };
   }
 
-  const now = new Date();
-  const realYear = now.getUTCFullYear();
-  const todayIso = now.toISOString().slice(0, 10);
+  const valid = rawSeries
+    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR && pt.date <= todayIso)
+    .sort((a, b) => a.date.localeCompare(b.date));
 
-  let targetYear = '2027';
-  let yStart = '2027-01-01';
-  let yEnd = '2027-12-31';
-  let label = 'YTD';
+  const realYear = Number(todayIso.slice(0, 4));
+  let targetYear = String(realYear);
+  let yStart = `${targetYear}-01-01`;
+  let yEnd = todayIso;
+  let label = `YTD (${targetYear})`;
 
-  if (/^\d{4}$/.test(String(period)) && String(period) >= '2027') {
+  if (isExplicitYear) {
     targetYear = String(period);
     yStart = `${targetYear}-01-01`;
-    yEnd = `${targetYear}-12-31`;
+    yEnd = `${targetYear}-12-31` < todayIso ? `${targetYear}-12-31` : todayIso;
     label = targetYear;
-  } else {
-    // Modo YTD
-    if (realYear >= 2027) {
-      const hasCurrentYearPts = valid.some((pt) => pt.date >= `${realYear}-01-01` && pt.date <= todayIso);
-      if (hasCurrentYearPts) {
-        targetYear = String(realYear);
-        yStart = `${targetYear}-01-01`;
-        yEnd = todayIso;
-        label = `YTD (${targetYear})`;
-      } else {
-        targetYear = horizonMode === '5Y' ? valid[valid.length - 1].date.slice(0, 4) : '2027';
-        yStart = `${targetYear}-01-01`;
-        yEnd = `${targetYear}-12-31`;
-        label = `YTD (${targetYear})`;
-      }
-    } else {
-      // Fecha actual anterior al 01/01/2027: la serie de cartera arranca en 2027
-      targetYear = '2027';
-      yStart = '2027-01-01';
-      yEnd = '2027-12-31';
-      label = 'YTD (base 2027)';
-    }
+  }
+
+  if (!valid.length || yStart > todayIso) {
+    return { points: [], hasData: false, pre2027: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
   }
 
   const inWindow = valid.filter((pt) => pt.date >= yStart && pt.date <= yEnd);
   if (!inWindow.length) {
-    return { points: [], hasData: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
+    return { points: [], hasData: false, pre2027: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
   }
 
   let sliced = [...inWindow];
@@ -1813,7 +1804,7 @@ function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode 
   }
 
   if (sliced.length < 2) {
-    return { points: [], hasData: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
+    return { points: [], hasData: false, pre2027: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
   }
 
   const base = sliced[0];
@@ -1831,6 +1822,7 @@ function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode 
   return {
     points,
     hasData: true,
+    pre2027: false,
     startDate: points[0].date,
     endDate: points[points.length - 1].date,
     label,
@@ -1841,11 +1833,12 @@ function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode 
 /**
  * Calcula TWR (Time-Weighted Return) y TIR / MWR para el periodo elegido ('YTD' o año concreto >= 2027).
  */
-function computePeriodPerformanceMetrics(rawSeries = [], cashFlows2027 = [], currentNetWorthEur = 330000, period = 'YTD', horizonMode = '2027') {
-  const { points, hasData, startDate, endDate, label, effectiveYear } = filterAndNormalizeByPeriod(rawSeries, period, horizonMode);
+function computePeriodPerformanceMetrics(rawSeries = [], cashFlows2027 = [], currentNetWorthEur = 330000, period = 'YTD', horizonMode = '2027', refDateIso = null) {
+  const { points, hasData, pre2027, startDate, endDate, label, effectiveYear } = filterAndNormalizeByPeriod(rawSeries, period, horizonMode, refDateIso);
   if (!hasData || points.length < 2) {
     return {
       hasData: false,
+      pre2027: Boolean(pre2027),
       twrPct: 0,
       tirPct: 0,
       twrYtdPct: 0,
@@ -1904,6 +1897,7 @@ function computePeriodPerformanceMetrics(rawSeries = [], cashFlows2027 = [], cur
 
   return {
     hasData: true,
+    pre2027: false,
     twrPct,
     tirPct: r * 100,
     twrYtdPct: twrPct,
@@ -4935,12 +4929,19 @@ function renderDashboardView(data, ui) {
     </div>
   `);
 
-  const perfTip = escapeAttr(`
+  const perfTip = escapeAttr(
+    perfMetrics.hasData
+      ? `
     <div style="font-weight:600;margin-bottom:4px">Rentabilidad (${perfMetrics.label})</div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TWR (Time-Weighted):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.twrPct, 2, false, true)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TIR / MWR (ponderada capital):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.tirPct, 2, false, true)}</strong></div>
     <div style="margin-top:4px;color:var(--ag-text-secondary)">Ventana: ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}</div>
-  `);
+  `
+      : `
+    <div style="font-weight:600;margin-bottom:4px">Rentabilidad · Pendiente de inicio</div>
+    <div style="color:var(--ag-text-secondary)">${perfMetrics.pre2027 ? 'La medición TWR y TIR comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
+  `
+  );
 
   const formatBracketsHtml = (inc) => {
     if (!inc.bracketsBreakdown || !inc.bracketsBreakdown.length) return '';
@@ -4997,13 +4998,20 @@ function renderDashboardView(data, ui) {
     </div>
   `);
 
-  const ddTip = escapeAttr(`
+  const ddTip = escapeAttr(
+    ddSeries.hasData
+      ? `
     <div style="font-weight:600;margin-bottom:4px">Máximo Drawdown (${ddSeries.label})</div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Mi Cartera:</span><strong class="tabular-nums" style="color:var(--ag-negative)">${formatPctEU(ddPort.maxDrawdownPct, 2)}</strong></div>
     <div style="font-size:11px;color:var(--ag-text-muted)">Pico ${formatDateEU(ddPort.peakDate)} → Valle ${formatDateEU(ddPort.troughDate)}</div>
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:4px"><span>S&amp;P 500:</span><strong class="tabular-nums">${formatPctEU(ddSp.maxDrawdownPct, 2)}</strong></div>
     <div style="font-size:11px;color:var(--ag-text-muted)">Pico ${formatDateEU(ddSp.peakDate)} → Valle ${formatDateEU(ddSp.troughDate)}</div>
-  `);
+  `
+      : `
+    <div style="font-weight:600;margin-bottom:4px">Máximo Drawdown · Pendiente de inicio</div>
+    <div style="color:var(--ag-text-secondary)">${ddSeries.pre2027 ? 'La medición del Drawdown frente al S&amp;P 500 comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
+  `
+  );
 
   const kpiTogglesMeta = [
     { key: 'netWorth', label: 'Patrimonio neto total' },
@@ -5040,20 +5048,20 @@ function renderDashboardView(data, ui) {
             <select class="ag-select py-0.5 px-1.5 text-xs" data-action="set-dash-card-period" data-kpi="returnPerf" aria-label="Periodo cálculo rentabilidad">
               ${renderPeriodOptionsHtml(returnPeriod, availableYears)}
             </select>
-            <span class="ag-badge ${perfMetrics.twrPct >= 0 ? 'ag-badge-pos' : 'ag-badge-neg'}">TWR</span>
+            <span class="ag-badge ${perfMetrics.hasData ? (perfMetrics.twrPct >= 0 ? 'ag-badge-pos' : 'ag-badge-neg') : 'ag-badge-neutral'}">TWR</span>
           </div>
         </div>
         <div class="ag-kpi-value" style="color:${perfMetrics.hasData ? (perfMetrics.twrPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)') : 'var(--ag-text-muted)'}">
-          ${perfMetrics.hasData ? formatPctEU(perfMetrics.twrPct, 2, false, true) : 'Sin datos'}
+          ${perfMetrics.hasData ? formatPctEU(perfMetrics.twrPct, 2, false, true) : '—'}
         </div>
         <div class="mt-2 flex items-center justify-between text-xs">
           <span style="color:var(--ag-text-secondary)">TIR / MWR ponderada:</span>
-          <strong class="tabular-nums" style="color:${perfMetrics.tirPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
+          <strong class="tabular-nums" style="color:${perfMetrics.hasData ? (perfMetrics.tirPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)') : 'var(--ag-text-muted)'}">
             ${perfMetrics.hasData ? formatPctEU(perfMetrics.tirPct, 2, false, true) : '—'}
           </strong>
         </div>
         <div class="mt-1 text-xs" style="color:var(--ag-text-muted)">
-          ${perfMetrics.hasData ? `${perfMetrics.label} · ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}` : 'Sin serie registrada en el periodo'}
+          ${perfMetrics.hasData ? `${perfMetrics.label} · ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}` : (perfMetrics.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie registrada en el periodo')}
         </div>
       </div>
     `);
@@ -5092,20 +5100,20 @@ function renderDashboardView(data, ui) {
             <select class="ag-select py-0.5 px-1.5 text-xs" data-action="set-dash-card-period" data-kpi="maxDrawdown" aria-label="Periodo cálculo máximo drawdown">
               ${renderPeriodOptionsHtml(ddPeriod, availableYears)}
             </select>
-            <span class="ag-badge ${ddDiff >= 0 ? 'ag-badge-pos' : 'ag-badge-neg'}">
+            <span class="ag-badge ${ddSeries.hasData ? (ddDiff >= 0 ? 'ag-badge-pos' : 'ag-badge-neg') : 'ag-badge-neutral'}">
               ${ddSeries.hasData ? (ddDiff >= 0 ? 'vs S&P +' : 'vs S&P -') : '—'}
             </span>
           </div>
         </div>
         <div class="ag-kpi-value" style="color:${ddSeries.hasData ? 'var(--ag-negative)' : 'var(--ag-text-muted)'}">
-          ${ddSeries.hasData ? formatPctEU(ddPort.maxDrawdownPct, 2) : 'Sin datos'}
+          ${ddSeries.hasData ? formatPctEU(ddPort.maxDrawdownPct, 2) : '—'}
         </div>
         <div class="mt-2 flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
-          <span>S&amp;P 500 Max DD: <strong class="tabular-nums">${ddSeries.hasData ? formatPctEU(ddSp.maxDrawdownPct, 2) : '—'}</strong></span>
-          <span>Spread: <strong class="tabular-nums" style="color:${ddDiff >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${ddSeries.hasData ? formatPctEU(ddDiff, 2, false, true) : '—'}</strong></span>
+          <span>S&amp;P 500 Max DD: <strong class="tabular-nums" style="color:${ddSeries.hasData ? 'inherit' : 'var(--ag-text-muted)'}">${ddSeries.hasData ? formatPctEU(ddSp.maxDrawdownPct, 2) : '—'}</strong></span>
+          <span>Spread: <strong class="tabular-nums" style="color:${ddSeries.hasData ? (ddDiff >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)') : 'var(--ag-text-muted)'}">${ddSeries.hasData ? formatPctEU(ddDiff, 2, false, true) : '—'}</strong></span>
         </div>
         <div class="mt-1 text-xs" style="color:var(--ag-text-muted)">
-          ${ddSeries.hasData ? `Valle cartera: ${formatDateEU(ddPort.troughDate)}` : 'Sin serie en el año elegido'}
+          ${ddSeries.hasData ? `Valle cartera: ${formatDateEU(ddPort.troughDate)}` : (ddSeries.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie en el año elegido')}
         </div>
       </div>
     `);

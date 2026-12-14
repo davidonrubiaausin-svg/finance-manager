@@ -556,57 +556,48 @@ export function getAvailableKpiYears(state = {}) {
 
 /**
  * Filtra y normaliza Base 100 para un periodo KPI ('YTD' o año concreto >= '2027').
+ * Antes del 01/01/2027 devuelve hasData: false para dejar las tarjetas sin completar hasta el inicio de la medición.
  */
-export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode = '2027') {
-  const valid = rawSeries
-    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR)
-    .sort((a, b) => a.date.localeCompare(b.date));
+export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode = '2027', refDateIso = null) {
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const isExplicitYear = /^\d{4}$/.test(String(period)) && String(period) >= '2027';
 
-  if (!valid.length) {
-    return { points: [], hasData: false, startDate: BENCHMARK_START_FLOOR, endDate: BENCHMARK_START_FLOOR, label: period, effectiveYear: '2027' };
+  if (todayIso < BENCHMARK_START_FLOOR) {
+    return {
+      points: [],
+      hasData: false,
+      pre2027: true,
+      startDate: BENCHMARK_START_FLOOR,
+      endDate: todayIso,
+      label: isExplicitYear ? String(period) : 'Pendiente 2027',
+      effectiveYear: isExplicitYear ? String(period) : '2027'
+    };
   }
 
-  const now = new Date();
-  const realYear = now.getUTCFullYear();
-  const todayIso = now.toISOString().slice(0, 10);
+  const valid = rawSeries
+    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR && pt.date <= todayIso)
+    .sort((a, b) => a.date.localeCompare(b.date));
 
-  let targetYear = '2027';
-  let yStart = '2027-01-01';
-  let yEnd = '2027-12-31';
-  let label = 'YTD';
+  const realYear = Number(todayIso.slice(0, 4));
+  let targetYear = String(realYear);
+  let yStart = `${targetYear}-01-01`;
+  let yEnd = todayIso;
+  let label = `YTD (${targetYear})`;
 
-  if (/^\d{4}$/.test(String(period)) && String(period) >= '2027') {
+  if (isExplicitYear) {
     targetYear = String(period);
     yStart = `${targetYear}-01-01`;
-    yEnd = `${targetYear}-12-31`;
+    yEnd = `${targetYear}-12-31` < todayIso ? `${targetYear}-12-31` : todayIso;
     label = targetYear;
-  } else {
-    // Modo YTD
-    if (realYear >= 2027) {
-      const hasCurrentYearPts = valid.some((pt) => pt.date >= `${realYear}-01-01` && pt.date <= todayIso);
-      if (hasCurrentYearPts) {
-        targetYear = String(realYear);
-        yStart = `${targetYear}-01-01`;
-        yEnd = todayIso;
-        label = `YTD (${targetYear})`;
-      } else {
-        targetYear = horizonMode === '5Y' ? valid[valid.length - 1].date.slice(0, 4) : '2027';
-        yStart = `${targetYear}-01-01`;
-        yEnd = `${targetYear}-12-31`;
-        label = `YTD (${targetYear})`;
-      }
-    } else {
-      // Fecha actual anterior al 01/01/2027: la serie de cartera arranca en 2027
-      targetYear = '2027';
-      yStart = '2027-01-01';
-      yEnd = '2027-12-31';
-      label = 'YTD (base 2027)';
-    }
+  }
+
+  if (!valid.length || yStart > todayIso) {
+    return { points: [], hasData: false, pre2027: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
   }
 
   const inWindow = valid.filter((pt) => pt.date >= yStart && pt.date <= yEnd);
   if (!inWindow.length) {
-    return { points: [], hasData: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
+    return { points: [], hasData: false, pre2027: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
   }
 
   let sliced = [...inWindow];
@@ -616,7 +607,7 @@ export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horiz
   }
 
   if (sliced.length < 2) {
-    return { points: [], hasData: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
+    return { points: [], hasData: false, pre2027: false, startDate: yStart, endDate: yEnd, label, effectiveYear: targetYear };
   }
 
   const base = sliced[0];
@@ -634,6 +625,7 @@ export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horiz
   return {
     points,
     hasData: true,
+    pre2027: false,
     startDate: points[0].date,
     endDate: points[points.length - 1].date,
     label,
@@ -644,11 +636,12 @@ export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horiz
 /**
  * Calcula TWR (Time-Weighted Return) y TIR / MWR para el periodo elegido ('YTD' o año concreto >= 2027).
  */
-export function computePeriodPerformanceMetrics(rawSeries = [], cashFlows2027 = [], currentNetWorthEur = 330000, period = 'YTD', horizonMode = '2027') {
-  const { points, hasData, startDate, endDate, label, effectiveYear } = filterAndNormalizeByPeriod(rawSeries, period, horizonMode);
+export function computePeriodPerformanceMetrics(rawSeries = [], cashFlows2027 = [], currentNetWorthEur = 330000, period = 'YTD', horizonMode = '2027', refDateIso = null) {
+  const { points, hasData, pre2027, startDate, endDate, label, effectiveYear } = filterAndNormalizeByPeriod(rawSeries, period, horizonMode, refDateIso);
   if (!hasData || points.length < 2) {
     return {
       hasData: false,
+      pre2027: Boolean(pre2027),
       twrPct: 0,
       tirPct: 0,
       twrYtdPct: 0,
@@ -707,6 +700,7 @@ export function computePeriodPerformanceMetrics(rawSeries = [], cashFlows2027 = 
 
   return {
     hasData: true,
+    pre2027: false,
     twrPct,
     tirPct: r * 100,
     twrYtdPct: twrPct,

@@ -108,12 +108,19 @@ export function renderDashboardView(data, ui) {
     </div>
   `);
 
-  const perfTip = escapeAttr(`
+  const perfTip = escapeAttr(
+    perfMetrics.hasData
+      ? `
     <div style="font-weight:600;margin-bottom:4px">Rentabilidad (${perfMetrics.label})</div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TWR (Time-Weighted):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.twrPct, 2, false, true)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TIR / MWR (ponderada capital):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.tirPct, 2, false, true)}</strong></div>
     <div style="margin-top:4px;color:var(--ag-text-secondary)">Ventana: ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}</div>
-  `);
+  `
+      : `
+    <div style="font-weight:600;margin-bottom:4px">Rentabilidad · Pendiente de inicio</div>
+    <div style="color:var(--ag-text-secondary)">${perfMetrics.pre2027 ? 'La medición TWR y TIR comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
+  `
+  );
 
   const formatBracketsHtml = (inc) => {
     if (!inc.bracketsBreakdown || !inc.bracketsBreakdown.length) return '';
@@ -170,13 +177,20 @@ export function renderDashboardView(data, ui) {
     </div>
   `);
 
-  const ddTip = escapeAttr(`
+  const ddTip = escapeAttr(
+    ddSeries.hasData
+      ? `
     <div style="font-weight:600;margin-bottom:4px">Máximo Drawdown (${ddSeries.label})</div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Mi Cartera:</span><strong class="tabular-nums" style="color:var(--ag-negative)">${formatPctEU(ddPort.maxDrawdownPct, 2)}</strong></div>
     <div style="font-size:11px;color:var(--ag-text-muted)">Pico ${formatDateEU(ddPort.peakDate)} → Valle ${formatDateEU(ddPort.troughDate)}</div>
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:4px"><span>S&amp;P 500:</span><strong class="tabular-nums">${formatPctEU(ddSp.maxDrawdownPct, 2)}</strong></div>
     <div style="font-size:11px;color:var(--ag-text-muted)">Pico ${formatDateEU(ddSp.peakDate)} → Valle ${formatDateEU(ddSp.troughDate)}</div>
-  `);
+  `
+      : `
+    <div style="font-weight:600;margin-bottom:4px">Máximo Drawdown · Pendiente de inicio</div>
+    <div style="color:var(--ag-text-secondary)">${ddSeries.pre2027 ? 'La medición del Drawdown frente al S&amp;P 500 comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
+  `
+  );
 
   const kpiTogglesMeta = [
     { key: 'netWorth', label: 'Patrimonio neto total' },
@@ -213,20 +227,20 @@ export function renderDashboardView(data, ui) {
             <select class="ag-select py-0.5 px-1.5 text-xs" data-action="set-dash-card-period" data-kpi="returnPerf" aria-label="Periodo cálculo rentabilidad">
               ${renderPeriodOptionsHtml(returnPeriod, availableYears)}
             </select>
-            <span class="ag-badge ${perfMetrics.twrPct >= 0 ? 'ag-badge-pos' : 'ag-badge-neg'}">TWR</span>
+            <span class="ag-badge ${perfMetrics.hasData ? (perfMetrics.twrPct >= 0 ? 'ag-badge-pos' : 'ag-badge-neg') : 'ag-badge-neutral'}">TWR</span>
           </div>
         </div>
         <div class="ag-kpi-value" style="color:${perfMetrics.hasData ? (perfMetrics.twrPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)') : 'var(--ag-text-muted)'}">
-          ${perfMetrics.hasData ? formatPctEU(perfMetrics.twrPct, 2, false, true) : 'Sin datos'}
+          ${perfMetrics.hasData ? formatPctEU(perfMetrics.twrPct, 2, false, true) : '—'}
         </div>
         <div class="mt-2 flex items-center justify-between text-xs">
           <span style="color:var(--ag-text-secondary)">TIR / MWR ponderada:</span>
-          <strong class="tabular-nums" style="color:${perfMetrics.tirPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
+          <strong class="tabular-nums" style="color:${perfMetrics.hasData ? (perfMetrics.tirPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)') : 'var(--ag-text-muted)'}">
             ${perfMetrics.hasData ? formatPctEU(perfMetrics.tirPct, 2, false, true) : '—'}
           </strong>
         </div>
         <div class="mt-1 text-xs" style="color:var(--ag-text-muted)">
-          ${perfMetrics.hasData ? `${perfMetrics.label} · ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}` : 'Sin serie registrada en el periodo'}
+          ${perfMetrics.hasData ? `${perfMetrics.label} · ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}` : (perfMetrics.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie registrada en el periodo')}
         </div>
       </div>
     `);
@@ -265,20 +279,20 @@ export function renderDashboardView(data, ui) {
             <select class="ag-select py-0.5 px-1.5 text-xs" data-action="set-dash-card-period" data-kpi="maxDrawdown" aria-label="Periodo cálculo máximo drawdown">
               ${renderPeriodOptionsHtml(ddPeriod, availableYears)}
             </select>
-            <span class="ag-badge ${ddDiff >= 0 ? 'ag-badge-pos' : 'ag-badge-neg'}">
+            <span class="ag-badge ${ddSeries.hasData ? (ddDiff >= 0 ? 'ag-badge-pos' : 'ag-badge-neg') : 'ag-badge-neutral'}">
               ${ddSeries.hasData ? (ddDiff >= 0 ? 'vs S&P +' : 'vs S&P -') : '—'}
             </span>
           </div>
         </div>
         <div class="ag-kpi-value" style="color:${ddSeries.hasData ? 'var(--ag-negative)' : 'var(--ag-text-muted)'}">
-          ${ddSeries.hasData ? formatPctEU(ddPort.maxDrawdownPct, 2) : 'Sin datos'}
+          ${ddSeries.hasData ? formatPctEU(ddPort.maxDrawdownPct, 2) : '—'}
         </div>
         <div class="mt-2 flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
-          <span>S&amp;P 500 Max DD: <strong class="tabular-nums">${ddSeries.hasData ? formatPctEU(ddSp.maxDrawdownPct, 2) : '—'}</strong></span>
-          <span>Spread: <strong class="tabular-nums" style="color:${ddDiff >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${ddSeries.hasData ? formatPctEU(ddDiff, 2, false, true) : '—'}</strong></span>
+          <span>S&amp;P 500 Max DD: <strong class="tabular-nums" style="color:${ddSeries.hasData ? 'inherit' : 'var(--ag-text-muted)'}">${ddSeries.hasData ? formatPctEU(ddSp.maxDrawdownPct, 2) : '—'}</strong></span>
+          <span>Spread: <strong class="tabular-nums" style="color:${ddSeries.hasData ? (ddDiff >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)') : 'var(--ag-text-muted)'}">${ddSeries.hasData ? formatPctEU(ddDiff, 2, false, true) : '—'}</strong></span>
         </div>
         <div class="mt-1 text-xs" style="color:var(--ag-text-muted)">
-          ${ddSeries.hasData ? `Valle cartera: ${formatDateEU(ddPort.troughDate)}` : 'Sin serie en el año elegido'}
+          ${ddSeries.hasData ? `Valle cartera: ${formatDateEU(ddPort.troughDate)}` : (ddSeries.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie en el año elegido')}
         </div>
       </div>
     `);
