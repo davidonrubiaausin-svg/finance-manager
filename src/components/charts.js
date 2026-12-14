@@ -45,10 +45,6 @@ function escapeAttr(str) {
 export function mountNormalizedChart(container, points = [], seriesConfigs = [], rootShell) {
   if (!container) return;
   const activeSeries = seriesConfigs.filter((s) => s.active);
-  if (!points.length || !activeSeries.length) {
-    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Activa al menos un indicador para visualizar la evolución desde el 01/01/2027.</div>`;
-    return;
-  }
 
   const width = Math.max(320, container.clientWidth || 760);
   const height = 290;
@@ -58,6 +54,34 @@ export function mountNormalizedChart(container, points = [], seriesConfigs = [],
   const padB = 30;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
+
+  if (!points.length) {
+    const emptyTicks = [90, 95, 100, 105, 110];
+    const yEmpty = (v) => padT + plotH - ((v - 90) / 20) * plotH;
+    container.innerHTML = `
+      <svg data-chart-empty="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+        ${emptyTicks
+          .map(
+            (v) => `
+          <line x1="${padL}" y1="${yEmpty(v).toFixed(1)}" x2="${width - padR}" y2="${yEmpty(v).toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>
+          <text x="${padL - 8}" y="${(yEmpty(v) + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="var(--ag-text-muted)" class="tabular-nums">${formatNumberEU(v, 0)}</text>
+        `
+          )
+          .join('')}
+        <line x1="${padL}" y1="${yEmpty(100).toFixed(1)}" x2="${width - padR}" y2="${yEmpty(100).toFixed(1)}" stroke="var(--ag-text-muted)" stroke-dasharray="4 4" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="${padL}" y="${height - 6}" text-anchor="start" font-size="12" fill="var(--ag-text-muted)" class="tabular-nums">01/01/2027</text>
+        <text x="${(padL + plotW / 2).toFixed(1)}" y="${(padT + plotH / 2 - 14).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--ag-text-muted)">
+          Gráfica en blanco hasta el 01/01/2027 (cartera e índices sin datos previos)
+        </text>
+      </svg>
+    `;
+    return;
+  }
+
+  if (!activeSeries.length) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Activa al menos un indicador para visualizar la evolución desde el 01/01/2027.</div>`;
+    return;
+  }
 
   let minVal = 98;
   let maxVal = 102;
@@ -318,7 +342,7 @@ export function mountDrawdownChart(container, ddPortfolio, ddSp500, rootShell) {
 export function mountMonthlyIncomeChart(container, monthly = [], displayCurrency = 'EUR', rootShell) {
   if (!container) return;
   if (!monthly.length) {
-    container.innerHTML = `<div class="py-6 text-center text-xs" style="color:var(--ag-text-muted)">Sin rentas netas registradas en la ventana temporal seleccionada.</div>`;
+    container.innerHTML = `<div class="flex items-center justify-center text-center text-xs" style="height:165px;color:var(--ag-text-muted)">Sin rentas netas registradas en la ventana temporal seleccionada.</div>`;
     return;
   }
 

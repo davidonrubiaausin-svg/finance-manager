@@ -440,12 +440,16 @@ export function renderDashboardView(data, ui) {
               <span class="ag-badge ag-badge-info">Inicio fijo: 01/01/2027</span>
             </div>
             <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
-              Ventana activa: ${formatDateEU(normSeries.startDate)} → ${formatDateEU(normSeries.endDate)} · Activa o desactiva cualquiera de los 4 indicadores
+              ${
+                normSeries.points.length
+                  ? `Ventana activa: ${formatDateEU(normSeries.startDate)} → ${formatDateEU(normSeries.endDate)} · Activa o desactiva cualquiera de los 4 indicadores`
+                  : 'Pendiente de inicio (01/01/2027) · La cartera y los índices permanecerán en blanco hasta el 01/01/2027'
+              }
             </p>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <select id="bench-horizon-select" class="ag-select text-xs" title="Horizonte de datos simulados desde el 01/01/2027">
+            <select id="bench-horizon-select" class="ag-select text-xs" title="Horizonte de datos desde el 01/01/2027">
               <option value="2027" ${data.meta.benchmarkHorizon === '2027' ? 'selected' : ''}>Serie 2027 (Año 1)</option>
               <option value="5Y" ${data.meta.benchmarkHorizon === '5Y' ? 'selected' : ''}>Serie Multianual (2027–2032)</option>
             </select>
@@ -473,8 +477,9 @@ export function renderDashboardView(data, ui) {
           ${indicators
             .map((ind) => {
               const isActive = Boolean(ui.activeIndicators[ind.key]);
-              const val = Number(lastPt[ind.key]) || 100;
-              const diffPct = val - 100;
+              const hasPts = normSeries.points.length > 0;
+              const val = hasPts ? (Number(lastPt[ind.key]) || 100) : null;
+              const diffPct = val !== null ? val - 100 : null;
               return `
                 <button
                   type="button"
@@ -485,9 +490,13 @@ export function renderDashboardView(data, ui) {
                 >
                   <span style="width:9px;height:9px;border-radius:50%;background:${ind.color};display:inline-block"></span>
                   <span>${ind.label}</span>
-                  <span class="tabular-nums font-semibold" style="color:${diffPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
-                    ${formatNumberEUFromBase(val)} (${formatPctEU(diffPct, 1, false, true)})
-                  </span>
+                  ${
+                    hasPts
+                      ? `<span class="tabular-nums font-semibold" style="color:${diffPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
+                          ${formatNumberEUFromBase(val)} (${formatPctEU(diffPct, 1, false, true)})
+                        </span>`
+                      : `<span class="tabular-nums font-semibold" style="color:var(--ag-text-muted)">—</span>`
+                  }
                 </button>
               `;
             })

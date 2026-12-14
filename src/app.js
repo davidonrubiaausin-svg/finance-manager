@@ -58,6 +58,7 @@ import { renderModalHtml } from './components/modals.js';
 export function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
+  let lastRenderedTab = null;
 
   const TABS = [
     { id: 'dashboard', label: 'Resumen Global' },
@@ -74,6 +75,11 @@ export function initPatrimonioApp(mountNode) {
     const isLight = data.meta.theme === 'light';
     const cur = data.meta.displayCurrency;
     const gp = computeGlobalPortfolio(data);
+
+    // Preservar posición de scroll al re-renderizar filtros/controles en la misma pestaña
+    const tabChanged = lastRenderedTab !== null && lastRenderedTab !== ui.activeTab;
+    const prevScrollX = typeof window !== 'undefined' ? window.scrollX : 0;
+    const prevScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
 
     // Preservar foco si el usuario está escribiendo en el buscador de acciones
     const activeEl = document.activeElement;
@@ -281,14 +287,24 @@ export function initPatrimonioApp(mountNode) {
     bindExcelDropzone('#options-dropzone', handleOptionsXlsxFile);
     bindExcelDropzone('#dividends-dropzone', handleDividendsXlsxFile);
 
-    // Restaurar foco en buscador si aplica
+    // Restaurar foco en buscador si aplica (sin desplazar el scroll)
     if (wasSearchFocused) {
       const inp = mountNode.querySelector('#eq-search-input');
       if (inp) {
-        inp.focus();
+        inp.focus({ preventScroll: true });
         if (selStart !== null) inp.setSelectionRange(selStart, selStart);
       }
     }
+
+    // Restaurar scroll dentro de la misma pestaña (o subir arriba al cambiar de pestaña)
+    if (typeof window !== 'undefined') {
+      if (tabChanged) {
+        window.scrollTo(0, 0);
+      } else if (lastRenderedTab !== null && (prevScrollX !== 0 || prevScrollY !== 0)) {
+        window.scrollTo(prevScrollX, prevScrollY);
+      }
+    }
+    lastRenderedTab = ui.activeTab;
 
     if (ui.toast) {
       clearTimeout(toastTimer);

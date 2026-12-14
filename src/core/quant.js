@@ -375,16 +375,49 @@ export function computeGlobalPortfolio(state) {
   };
 }
 
+function getCurrentSpainDateIso() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Madrid',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
 /**
- * Filtra y re-normaliza a Base 100 una serie temporal asegurando que SIEMPRE arranque >= 01/01/2027.
+ * Filtra y re-normaliza a Base 100 una serie temporal asegurando que SIEMPRE arranque >= 01/01/2027
+ * y permanezca en blanco antes del 01/01/2027 (tanto para la cartera como para los índices).
  * Soporta rangos: '1M', '3M', 'YTD', '1A', '3A', '5A', 'ALL'
  */
-export function filterAndNormalizeSeries(rawSeries = [], range = 'YTD', horizonMode = '2027') {
+export function filterAndNormalizeSeries(rawSeries = [], range = 'YTD', horizonMode = '2027', refDateIso = null) {
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  if (todayIso < BENCHMARK_START_FLOOR) {
+    return {
+      points: [],
+      clampedToFloor: true,
+      pre2027: true,
+      startDate: BENCHMARK_START_FLOOR,
+      endDate: todayIso
+    };
+  }
+
   const valid = rawSeries
-    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR)
+    .filter((pt) => pt.date && pt.date >= BENCHMARK_START_FLOOR && pt.date <= todayIso)
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  if (valid.length === 0) return { points: [], clampedToFloor: true, startDate: BENCHMARK_START_FLOOR, endDate: BENCHMARK_START_FLOOR };
+  if (valid.length === 0) {
+    return {
+      points: [],
+      clampedToFloor: true,
+      pre2027: false,
+      startDate: BENCHMARK_START_FLOOR,
+      endDate: todayIso
+    };
+  }
 
   // Si horizonMode === '2027', acotamos el extremo final al primer ejercicio (hasta dic 2027) salvo que el usuario elija vista multianual 5Y
   const horizonCap = horizonMode === '2027' ? '2027-12-31' : '9999-12-31';
@@ -447,6 +480,7 @@ export function filterAndNormalizeSeries(rawSeries = [], range = 'YTD', horizonM
   return {
     points,
     clampedToFloor: requestedBeforeFloor || points[0].date === BENCHMARK_START_FLOOR,
+    pre2027: false,
     startDate: points[0].date,
     endDate: points[points.length - 1].date
   };

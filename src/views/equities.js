@@ -569,7 +569,11 @@ export function renderEquitiesView(data, ui) {
               <span class="ag-badge ag-badge-info">Desde 01/01/2027</span>
             </div>
             <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
-              Ventana: ${formatDateEU(eqNorm.startDate)} → ${formatDateEU(eqNorm.endDate)} · Compara con S&amp;P 500, MSCI World y Nasdaq 100
+              ${
+                eqNorm.points.length
+                  ? `Ventana: ${formatDateEU(eqNorm.startDate)} → ${formatDateEU(eqNorm.endDate)} · Compara con S&amp;P 500, MSCI World y Nasdaq 100`
+                  : 'Pendiente de inicio (01/01/2027) · Gráfica en blanco hasta el inicio de 2027'
+              }
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -592,8 +596,9 @@ export function renderEquitiesView(data, ui) {
           ${eqIndicatorsList
             .map((ind) => {
               const isActive = Boolean(eqIndsState[ind.key]);
-              const val = Number(eqLastPt[ind.key]) || 100;
-              const diffPct = val - 100;
+              const hasPts = eqNorm.points.length > 0;
+              const val = hasPts ? (Number(eqLastPt[ind.key]) || 100) : null;
+              const diffPct = val !== null ? val - 100 : null;
               return `
                 <button
                   type="button"
@@ -604,9 +609,13 @@ export function renderEquitiesView(data, ui) {
                 >
                   <span style="width:9px;height:9px;border-radius:50%;background:${ind.color};display:inline-block"></span>
                   <span>${ind.label}</span>
-                  <span class="tabular-nums font-semibold" style="color:${diffPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
-                    ${formatEqNormVal(val)} (${formatPctEU(diffPct, 1, false, true)})
-                  </span>
+                  ${
+                    hasPts
+                      ? `<span class="tabular-nums font-semibold" style="color:${diffPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
+                          ${formatEqNormVal(val)} (${formatPctEU(diffPct, 1, false, true)})
+                        </span>`
+                      : `<span class="tabular-nums font-semibold" style="color:var(--ag-text-muted)">—</span>`
+                  }
                 </button>
               `;
             })
