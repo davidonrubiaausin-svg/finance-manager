@@ -7588,6 +7588,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
+const APP_BUILD_VERSION = '2026.12.14.3';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -7749,6 +7750,9 @@ function initPatrimonioApp(mountNode) {
                       <button type="button" class="ag-btn w-full justify-start text-xs" data-action="force-app-update">
                         ↻ Actualizar versión de la app
                       </button>
+                      <div class="text-[11px] pt-1 text-right tabular-nums" style="color:var(--ag-text-muted)">
+                        Versión ${APP_BUILD_VERSION}
+                      </div>
                     </div>
                   </div>
                 `
@@ -8434,9 +8438,13 @@ function initPatrimonioApp(mountNode) {
             await Promise.all(keys.map((k) => caches.delete(k)));
           }
           if ('serviceWorker' in navigator) {
-            const reg = await navigator.serviceWorker.getRegistration('./');
-            if (reg) await reg.update();
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) {
+              await reg.update();
+              if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
           }
+          await fetch(window.location.href, { cache: 'reload' }).catch(() => null);
         } catch {
           // Recargar igualmente
         }
@@ -9436,16 +9444,31 @@ function initPatrimonioApp(mountNode) {
     if (isSecurePwaOrigin && 'serviceWorker' in navigator) {
       const hadController = Boolean(navigator.serviceWorker.controller);
       let swReloading = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
+      const triggerReloadOnce = () => {
         if (hadController && !swReloading) {
           swReloading = true;
           window.location.reload();
         }
+      };
+
+      navigator.serviceWorker.addEventListener('controllerchange', triggerReloadOnce);
+      navigator.serviceWorker.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'SW_ACTIVATED') triggerReloadOnce();
       });
 
       navigator.serviceWorker
         .register('./sw.js', { scope: './', updateViaCache: 'none' })
         .then((reg) => {
+          if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          reg.addEventListener('updatefound', () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                installing.postMessage({ type: 'SKIP_WAITING' });
+              }
+            });
+          });
           reg.update().catch(() => {});
           document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {

@@ -1,5 +1,6 @@
 // Service Worker ligero para habilitar instalación nativa PWA (Android/Desktop) con actualización inmediata
-const FM_CACHE_NAME = 'finance-manager-shell-v2';
+const FM_BUILD_VERSION = '2026.12.14.3';
+const FM_CACHE_NAME = 'finance-manager-shell-v3';
 const FM_SHELL_ASSETS = [
   './',
   './index.html',
@@ -16,7 +17,7 @@ self.addEventListener('install', (event) => {
       .then((cache) =>
         Promise.all(
           FM_SHELL_ASSETS.map((asset) =>
-            fetch(asset, { cache: 'reload' })
+            fetch(asset, { cache: 'no-store' })
               .then((res) => (res && res.ok ? cache.put(asset, res) : null))
               .catch(() => null)
           )
@@ -29,11 +30,22 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== FM_CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    Promise.all([
+      caches.keys().then((keys) =>
+        Promise.all(keys.filter((k) => k !== FM_CACHE_NAME).map((k) => caches.delete(k)))
+      ),
+      self.clients.claim()
+    ]).then(async () => {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      clients.forEach((client) => {
+        try {
+          client.postMessage({ type: 'SW_ACTIVATED', version: FM_BUILD_VERSION });
+        } catch {
+          // Ignorar cliente no accesible
+        }
+      });
+    })
   );
-  self.clients.claim();
 });
 
 self.addEventListener('message', (event) => {
@@ -62,7 +74,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(netReq)
       .then((res) => {
-        if (res && res.ok && res.type === 'basic') {
+        if (res && res.ok && (res.type === 'basic' || res.type === 'default')) {
           const clone = res.clone();
           caches.open(FM_CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
         }
