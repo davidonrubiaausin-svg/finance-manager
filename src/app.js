@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.14.3';
+const APP_BUILD_VERSION = '2026.12.14.4';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -70,6 +70,42 @@ export function initPatrimonioApp(mountNode) {
     { id: 'dividends', label: 'Dividendos' }
   ];
 
+  function adjustOpenDropdownPosition() {
+    if (typeof window === 'undefined') return;
+    const panel = mountNode.querySelector('.ag-dropdown-panel');
+    if (!panel) return;
+    const wrap = panel.closest('.ag-dropdown-wrap');
+    if (!wrap) return;
+
+    panel.style.position = '';
+    panel.style.top = '';
+    panel.style.left = '';
+    panel.style.right = '';
+    panel.style.width = '';
+    panel.style.maxWidth = '';
+
+    const vw = window.innerWidth || document.documentElement.clientWidth || 375;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 667;
+    const wrapRect = wrap.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+
+    if (vw <= 640 || panelRect.left < 12 || panelRect.right > vw - 12) {
+      panel.style.position = 'fixed';
+      const topPos = Math.max(8, Math.min(wrapRect.bottom + 6, Math.max(8, vh - 220)));
+      panel.style.top = `${Math.round(topPos)}px`;
+      if (vw <= 640) {
+        panel.style.left = '12px';
+        panel.style.right = '12px';
+        panel.style.width = 'auto';
+        panel.style.maxWidth = 'none';
+      } else {
+        const clampedLeft = Math.max(12, Math.min(wrapRect.right - panelRect.width, vw - panelRect.width - 12));
+        panel.style.left = `${Math.round(clampedLeft)}px`;
+        panel.style.right = 'auto';
+      }
+    }
+  }
+
   function render() {
     const data = store.getData();
     const ui = store.getUi();
@@ -77,10 +113,12 @@ export function initPatrimonioApp(mountNode) {
     const cur = data.meta.displayCurrency;
     const gp = computeGlobalPortfolio(data);
 
-    // Preservar posición de scroll al re-renderizar filtros/controles en la misma pestaña
+    // Preservar posición de scroll (vertical y horizontal de pestañas) al re-renderizar
     const tabChanged = lastRenderedTab !== null && lastRenderedTab !== ui.activeTab;
     const prevScrollX = typeof window !== 'undefined' ? window.scrollX : 0;
     const prevScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+    const prevTabsNav = mountNode.querySelector('.ag-nav-tabs');
+    const prevTabScrollLeft = prevTabsNav ? prevTabsNav.scrollLeft : 0;
 
     // Preservar foco si el usuario está escribiendo en el buscador de acciones
     const activeEl = document.activeElement;
@@ -145,17 +183,26 @@ export function initPatrimonioApp(mountNode) {
 
               <!-- Sincronización Google Drive (PC + Móvil) -->
               ${(() => {
+                const gCfg = loadGdriveConfig();
                 const gStatus = ui.gdrive?.status || 'disconnected';
                 const connected = hasValidGdriveToken();
+                const hasPendingLocal = Boolean(
+                  gCfg.clientId &&
+                    data.meta.hasUserChanges &&
+                    data.meta.updatedAt &&
+                    (!gCfg.lastSyncAt || Date.parse(data.meta.updatedAt) > Date.parse(gCfg.lastSyncAt) + 1500)
+                );
                 const dotColor =
                   gStatus === 'syncing'
                     ? 'var(--ag-primary)'
-                    : gStatus === 'conflict' || gStatus === 'pending'
+                    : gStatus === 'conflict' || gStatus === 'pending' || (!connected && hasPendingLocal)
                     ? 'var(--ag-amber)'
                     : gStatus === 'error'
                     ? 'var(--ag-negative)'
                     : connected
                     ? 'var(--ag-positive)'
+                    : gCfg.clientId
+                    ? 'var(--ag-primary)'
                     : 'var(--ag-text-muted)';
                 const gLabel =
                   gStatus === 'syncing'
@@ -164,22 +211,31 @@ export function initPatrimonioApp(mountNode) {
                     ? 'Drive ⚠'
                     : gStatus === 'pending'
                     ? 'Drive •'
+                    : !connected && hasPendingLocal
+                    ? 'Drive ↑ Subir'
                     : gStatus === 'error'
                     ? 'Drive !'
                     : connected
                     ? 'Drive ✓'
+                    : gCfg.clientId
+                    ? 'Drive ↻ Sincronizar'
                     : 'Google Drive';
+                const btnAction = !connected && gCfg.clientId ? 'gdrive-quick-sync' : 'open-gdrive-modal';
                 const gTitle = connected
                   ? 'Google Drive conectado (sincronización PC y móvil). Clic para gestionar.'
+                  : hasPendingLocal
+                  ? 'Tienes cambios locales sin subir a Google Drive. Toca para sincronizar ahora.'
+                  : gCfg.clientId
+                  ? 'Toca para actualizar y sincronizar tus datos con Google Drive.'
                   : 'Conectar Google Drive para sincronizar automáticamente entre PC y móvil';
                 return `
                   <button
                     type="button"
                     id="btn-gdrive-sync"
                     class="ag-btn text-xs"
-                    data-action="open-gdrive-modal"
+                    data-action="${btnAction}"
                     title="${gTitle}"
-                    style="border-color:${connected ? 'var(--ag-positive)' : gStatus === 'conflict' ? 'var(--ag-amber)' : 'var(--ag-border)'}"
+                    style="border-color:${connected ? 'var(--ag-positive)' : (gStatus === 'conflict' || (!connected && hasPendingLocal)) ? 'var(--ag-amber)' : 'var(--ag-border)'}"
                   >
                     <span style="width:8px;height:8px;border-radius:999px;background:${dotColor};display:inline-block;flex-shrink:0"></span>
                     <span>${gLabel}</span>
@@ -298,6 +354,27 @@ export function initPatrimonioApp(mountNode) {
         inp.focus({ preventScroll: true });
         if (selStart !== null) inp.setSelectionRange(selStart, selStart);
       }
+    }
+
+    // Preservar desplazamiento horizontal de las pestañas en móvil (Opciones / Dividendos nunca saltan al inicio)
+    const newTabsNav = mountNode.querySelector('.ag-nav-tabs');
+    if (newTabsNav) {
+      newTabsNav.scrollLeft = prevTabScrollLeft;
+      const activeTabBtn = newTabsNav.querySelector('.ag-tab-btn.active');
+      if (activeTabBtn) {
+        const navRect = newTabsNav.getBoundingClientRect();
+        const btnRect = activeTabBtn.getBoundingClientRect();
+        if (btnRect.left < navRect.left) {
+          newTabsNav.scrollLeft = Math.max(0, newTabsNav.scrollLeft - (navRect.left - btnRect.left + 8));
+        } else if (btnRect.right > navRect.right) {
+          newTabsNav.scrollLeft += (btnRect.right - navRect.right + 12);
+        }
+      }
+    }
+
+    // Asegurar que ningún menú desplegable (Datos JSON/CSV, columnas, etc.) se corte por los lados en móvil
+    if (ui.openDropdown) {
+      adjustOpenDropdownPosition();
     }
 
     // Restaurar scroll dentro de la misma pestaña (o subir arriba al cambiar de pestaña)
@@ -567,7 +644,8 @@ export function initPatrimonioApp(mountNode) {
     }
   }
 
-  async function connectAndSyncGoogleDrive(clientId, autoSync) {
+  async function connectAndSyncGoogleDrive(clientId, autoSync, { silent = false } = {}) {
+    if (gdriveSyncInFlight) return;
     const prevCfg = loadGdriveConfig();
     const nextCfg = saveGdriveConfig({
       ...prevCfg,
@@ -575,6 +653,7 @@ export function initPatrimonioApp(mountNode) {
       autoSync: Boolean(autoSync)
     });
 
+    gdriveSyncInFlight = true;
     setGdriveUiState({ status: 'syncing', error: null, conflict: null });
     try {
       const token = await requestGdriveAccessToken(nextCfg.clientId, { prompt: '' });
@@ -612,7 +691,7 @@ export function initPatrimonioApp(mountNode) {
           lastRemoteUpdatedAt: store.getData().meta.updatedAt || nowIso
         });
         setGdriveUiState({ status: 'synced', error: null, conflict: null });
-        store.showToast('Google Drive conectado. Copia inicial creada en tu Drive.');
+        if (!silent) store.showToast('Google Drive conectado. Copia inicial creada en tu Drive.');
         return;
       }
 
@@ -664,7 +743,7 @@ export function initPatrimonioApp(mountNode) {
           lastRemoteUpdatedAt: store.getData().meta.updatedAt || nowIso
         });
         setGdriveUiState({ status: 'synced', error: null, conflict: null });
-        store.showToast('Google Drive conectado y actualizado con tus últimos cambios.');
+        if (!silent) store.showToast('Google Drive conectado y actualizado con tus últimos cambios.');
         return;
       }
 
@@ -676,18 +755,37 @@ export function initPatrimonioApp(mountNode) {
         lastRemoteUpdatedAt: remoteData?.meta?.updatedAt || remoteMeta.modifiedTime || null
       });
       setGdriveUiState({ status: 'synced', error: null, conflict: null });
-      store.showToast('Google Drive conectado y sincronizado.');
+      if (!silent) store.showToast('Google Drive conectado y sincronizado.');
     } catch (err) {
       setGdriveUiState({
         status: 'error',
         error: err.message || 'No se pudo conectar con Google Drive.'
       });
+      if (!silent) store.showToast(err.message || 'No se pudo conectar con Google Drive.', 'error');
+    } finally {
+      gdriveSyncInFlight = false;
     }
   }
 
+  function syncWithGoogleDriveIfSessionActive() {
+    const cfg = loadGdriveConfig();
+    if (!cfg.clientId || !hasValidGdriveToken()) return;
+    if (store.getUi().gdrive?.status === 'conflict') return;
+    connectAndSyncGoogleDrive(cfg.clientId, cfg.autoSync !== false, { silent: true });
+  }
+
+  let warnedExpiredDriveToast = false;
   function scheduleDriveAutoSync() {
     const cfg = loadGdriveConfig();
-    if (!cfg.autoSync || !hasValidGdriveToken()) return;
+    if (!cfg.autoSync) return;
+    if (!hasValidGdriveToken()) {
+      if (cfg.clientId && !warnedExpiredDriveToast) {
+        warnedExpiredDriveToast = true;
+        store.showToast('Cambios guardados aquí. Pulsa "Drive ↑ Subir" arriba para enviarlos a Google Drive.', 'info');
+      }
+      return;
+    }
+    warnedExpiredDriveToast = false;
     if (store.getUi().gdrive?.status === 'conflict') return;
     setGdriveUiState({ status: 'pending', error: null });
     if (gdriveAutoSyncTimer) clearTimeout(gdriveAutoSyncTimer);
@@ -795,6 +893,19 @@ export function initPatrimonioApp(mountNode) {
         u.openDropdown = null;
         u.modal = { type: 'GDRIVE_SYNC' };
       });
+      return;
+    }
+
+    if (action === 'gdrive-quick-sync') {
+      const cfg = loadGdriveConfig();
+      if (!cfg.clientId) {
+        store.updateUi((u) => {
+          u.openDropdown = null;
+          u.modal = { type: 'GDRIVE_SYNC' };
+        });
+        return;
+      }
+      connectAndSyncGoogleDrive(cfg.clientId, cfg.autoSync !== false, { silent: false });
       return;
     }
 
@@ -1889,6 +2000,7 @@ export function initPatrimonioApp(mountNode) {
       const ui = store.getUi();
       if (ui.activeTab === 'dashboard') mountDashboardCharts(mountNode, data, ui);
       else if (ui.activeTab === 'equities') mountEquitiesCharts(mountNode, data, ui);
+      if (ui.openDropdown) adjustOpenDropdownPosition();
     });
   });
 
@@ -1902,7 +2014,14 @@ export function initPatrimonioApp(mountNode) {
       scheduleDaily12CetFx();
       syncBitcoinHourlySpot();
       scheduleHourlyBtcSync();
+      syncWithGoogleDriveIfSessionActive();
     }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        syncWithGoogleDriveIfSessionActive();
+      }
+    });
 
     const isSecurePwaOrigin =
       window.location.protocol === 'https:' ||

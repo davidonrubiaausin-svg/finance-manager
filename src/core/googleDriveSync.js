@@ -2,16 +2,45 @@
 // Permite sincronizar automáticamente un archivo único `Finance Manager/finance_manager_data.json` entre PC y móvil.
 
 const GDRIVE_CFG_STORAGE_KEY = 'finance_manager_gdrive_cfg_v1';
+const GDRIVE_SESSION_STORAGE_KEY = 'finance_manager_gdrive_session_v1';
 const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const GDRIVE_FOLDER_NAME = 'Finance Manager';
 const GDRIVE_FILE_NAME = 'finance_manager_data.json';
 const GDRIVE_GIS_SRC = 'https://accounts.google.com/gsi/client';
 
-let gdriveTokenState = {
-  accessToken: null,
-  expiresAt: 0,
-  clientId: ''
-};
+function loadPersistedGdriveSession() {
+  try {
+    if (typeof localStorage === 'undefined') return { accessToken: null, expiresAt: 0, clientId: '' };
+    const raw = localStorage.getItem(GDRIVE_SESSION_STORAGE_KEY);
+    if (!raw) return { accessToken: null, expiresAt: 0, clientId: '' };
+    const parsed = JSON.parse(raw);
+    if (parsed?.accessToken && Number(parsed.expiresAt) > Date.now() + 45000) {
+      return {
+        accessToken: String(parsed.accessToken),
+        expiresAt: Number(parsed.expiresAt),
+        clientId: String(parsed.clientId || '')
+      };
+    }
+  } catch {
+    // Ignorar error de almacenamiento
+  }
+  return { accessToken: null, expiresAt: 0, clientId: '' };
+}
+
+function savePersistedGdriveSession(state) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (state?.accessToken && state.expiresAt > Date.now() + 45000) {
+      localStorage.setItem(GDRIVE_SESSION_STORAGE_KEY, JSON.stringify(state));
+    } else {
+      localStorage.removeItem(GDRIVE_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignorar restricción de cuota
+  }
+}
+
+let gdriveTokenState = loadPersistedGdriveSession();
 
 let gdriveGisLoadPromise = null;
 
@@ -92,6 +121,7 @@ export function getActiveGdriveToken() {
 export function clearGdriveSessionToken() {
   const token = gdriveTokenState.accessToken;
   gdriveTokenState = { accessToken: null, expiresAt: 0, clientId: '' };
+  savePersistedGdriveSession(gdriveTokenState);
   try {
     if (token && typeof window !== 'undefined' && window.google?.accounts?.oauth2?.revoke) {
       window.google.accounts.oauth2.revoke(token, () => {});
@@ -160,12 +190,14 @@ export async function requestGdriveAccessToken(clientId, { prompt = '' } = {}) {
   }
 
   const oauth2 = await ensureGisLoaded();
+  const savedEmail = loadGdriveConfig().userEmail || '';
 
   return new Promise((resolve, reject) => {
     try {
       const tokenClient = oauth2.initTokenClient({
         client_id: cleanId,
         scope: GDRIVE_SCOPE,
+        ...(savedEmail ? { hint: savedEmail } : {}),
         callback: (resp) => {
           if (!resp || resp.error) {
             const detail = resp?.error_description || resp?.error || 'Autorización cancelada o rechazada.';
@@ -178,6 +210,7 @@ export async function requestGdriveAccessToken(clientId, { prompt = '' } = {}) {
             expiresAt: Date.now() + expiresInSec * 1000,
             clientId: cleanId
           };
+          savePersistedGdriveSession(gdriveTokenState);
           resolve(resp.access_token);
         },
         error_callback: (err) => {
@@ -190,7 +223,7 @@ export async function requestGdriveAccessToken(clientId, { prompt = '' } = {}) {
         }
       });
 
-      tokenClient.requestAccessToken({ prompt });
+      tokenClient.requestAccessToken({ prompt, ...(savedEmail ? { login_hint: savedEmail } : {}) });
     } catch (err) {
       reject(err);
     }
@@ -206,6 +239,7 @@ async function gdriveFetchJson(url, token, options = {}) {
   if (res.status === 401) {
     gdriveTokenState.accessToken = null;
     gdriveTokenState.expiresAt = 0;
+    savePersistedGdriveSession(gdriveTokenState);
     throw new Error('Sesión de Google Drive expirada. Pulsa "Conectar / Reconectar" para continuar.');
   }
   if (!res.ok) {
