@@ -1628,7 +1628,7 @@ export function initPatrimonioApp(mountNode) {
       const pre2027 = fd.get('pre2027') !== null;
       const purchaseDate = pre2027 ? null : String(fd.get('purchaseDate') || '2027-01-15');
 
-      const resolved = resolveLocalOfficialPrevClose(ticker, store.getData());
+      const resolved = resolveLocalOfficialPrevClose(ticker, store.getData(), currency);
       const officialPrice = resolved && resolved.price > 0 ? resolved.price : avgPrice;
       const prevCloseDate = resolved?.date || null;
       const quoteSource = resolved?.source || 'Pendiente feed oficial (ref. compra)';

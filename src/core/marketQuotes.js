@@ -9,7 +9,9 @@ export const OFFICIAL_PREV_CLOSE_QUOTES = {
   'MC.PA': { price: 386.70, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Paris', source: 'Euronext Cierre Oficial' },
   'RMS.PA': { price: 1214.00, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Paris', source: 'Euronext Cierre Oficial' },
   'MSFT': { price: 439.91, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
+  'ASML': { price: 1313.11, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
   'ASML.AS': { price: 1214.80, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Amsterdam', source: 'Euronext Cierre Oficial' },
+  'MELI': { price: 1456.27, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
   'PLX.PA': { price: 12.32, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Paris', source: 'Euronext Cierre Oficial' },
 
   // Subyacentes y watchlist adicionales presentes en Opciones / Dividendos (Cierre 11/12/2026 o ref. plantilla)
@@ -28,7 +30,6 @@ const TICKER_QUOTE_ALIASES = {
   'LVMH': 'MC.PA',
   'RMS': 'RMS.PA',
   'HERMES': 'RMS.PA',
-  'ASML': 'ASML.AS',
   'PLX': 'PLX.PA'
 };
 
@@ -51,22 +52,32 @@ function toTwelveDataSymbol(ticker) {
  * Busca la cotización oficial del cierre del día anterior disponible localmente
  * (primero quotesCache sincronizado por API/CSV, luego catálogo oficial verificado, luego subyacentes Excel).
  */
-export function resolveLocalOfficialPrevClose(ticker, data = null) {
+export function resolveLocalOfficialPrevClose(ticker, data = null, expectedCurrency = null) {
   const tk = normalizeQuoteTicker(ticker);
   if (!tk) return null;
 
+  const expCur = expectedCurrency ? String(expectedCurrency).toUpperCase().trim() : null;
+  const matchesCur = (q) => !expCur || !q?.currency || String(q.currency).toUpperCase() === expCur;
+
   const customCache = data?.equitiesConfig?.officialQuotes || {};
-  const aliasTk = TICKER_QUOTE_ALIASES[tk] || tk;
+  const candidates = [tk];
+  if (tk === 'ASML' && expCur === 'EUR') candidates.push('ASML.AS');
+  const aliasTk = TICKER_QUOTE_ALIASES[tk];
+  if (aliasTk && !candidates.includes(aliasTk)) candidates.push(aliasTk);
 
-  if (customCache[tk]?.price > 0) return { ...customCache[tk], ticker: tk };
-  if (customCache[aliasTk]?.price > 0) return { ...customCache[aliasTk], ticker: tk };
+  for (const cand of candidates) {
+    const cached = customCache[cand];
+    if (cached?.price > 0 && matchesCur(cached)) return { ...cached, ticker: tk };
+  }
 
-  if (OFFICIAL_PREV_CLOSE_QUOTES[tk]) return { ...OFFICIAL_PREV_CLOSE_QUOTES[tk], ticker: tk };
-  if (OFFICIAL_PREV_CLOSE_QUOTES[aliasTk]) return { ...OFFICIAL_PREV_CLOSE_QUOTES[aliasTk], ticker: tk };
+  for (const cand of candidates) {
+    const official = OFFICIAL_PREV_CLOSE_QUOTES[cand];
+    if (official?.price > 0 && matchesCur(official)) return { ...official, ticker: tk };
+  }
 
   // Respaldo: buscar precio subyacente en hojas cargadas de Opciones o Dividendos
   const optMatch = (data?.options?.rows || []).find((r) => normalizeQuoteTicker(r.C) === tk && Number(r.Q) > 0);
-  if (optMatch) {
+  if (optMatch && (!expCur || expCur === 'USD')) {
     return {
       price: Number(optMatch.Q),
       currency: 'USD',
@@ -147,7 +158,7 @@ export function applyLocalOfficialQuotesToEquities(data) {
   let pending = 0;
 
   data.equities.forEach((pos) => {
-    const q = resolveLocalOfficialPrevClose(pos.ticker, data);
+    const q = resolveLocalOfficialPrevClose(pos.ticker, data, pos.currency);
     if (q && q.price > 0) {
       pos.currentPrice = q.price;
       pos.prevCloseDate = q.date;
