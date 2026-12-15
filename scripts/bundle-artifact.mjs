@@ -1,9 +1,8 @@
 // Empaquetador sin dependencias que combina la arquitectura modular ES en un único HTML autónomo compatible con CSP estricto
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = '/home/antigravity/patrimonio-app';
 
 const orderedModules = [
   'src/data/seedData.js',
@@ -11,6 +10,8 @@ const orderedModules = [
   'src/core/marketQuotes.js',
   'src/core/quant.js',
   'src/core/xlsxParser.js',
+  'src/core/xlsxExport.js',
+  'src/core/changeTracker.js',
   'src/core/csvJsonIo.js',
   'src/core/googleDriveSync.js',
   'src/state/store.js',
@@ -67,6 +68,8 @@ const html = `<!DOCTYPE html>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Finance Manager" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231B365D'/><text x='16' y='21' text-anchor='middle' font-family='sans-serif' font-size='14' font-weight='bold' fill='white'>FM</text></svg>" />
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style id="fm-core-styles">

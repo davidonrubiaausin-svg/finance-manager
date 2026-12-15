@@ -360,7 +360,7 @@ export function renderDashboardView(data, ui) {
             .join('')}
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <label for="dash-global-kpi-period" class="text-xs font-medium" style="color:var(--ag-text-secondary)">
             Período cálculo KPIs:
           </label>
@@ -369,6 +369,17 @@ export function renderDashboardView(data, ui) {
             <option value="YTD" ${globalPeriodVal === 'YTD' ? 'selected' : ''}>YTD (Año en curso)</option>
             ${availableYears.map((yr) => `<option value="${yr}" ${globalPeriodVal === yr ? 'selected' : ''}>Año ${yr}</option>`).join('')}
           </select>
+          <button
+            type="button"
+            id="btn-export-change-track"
+            class="ag-btn py-1 px-2.5 text-xs"
+            data-action="export-change-track-xlsx"
+            title="Descargar Excel (.xlsx) con dos hojas: Historial de Cambios de Cartera y Evolución de la App desde su subida inicial"
+            style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
+          >
+            <span>📥</span>
+            <span>Track cambios (.xlsx)</span>
+          </button>
         </div>
       </div>
 

@@ -1,6 +1,7 @@
 // Gestión centralizada de estado reactivo, persistencia en localStorage, historiales Undo (5 pasos) e importación/exportación JSON
 import { INITIAL_SEED_DATA } from '../data/seedData.js';
 import { applyLocalOfficialQuotesToEquities } from '../core/marketQuotes.js';
+import { appendChangeLogEntry, ensureRetroactiveChangeLog } from '../core/changeTracker.js';
 
 const STORAGE_KEY = 'finance_manager_store_v4';
 const MAX_EQUITY_UNDO_STEPS = 5;
@@ -97,6 +98,7 @@ function buildInitialData() {
   base.options.mobileView = false;
   base.dividends.visibleColumns = [...DEFAULT_DIVIDENDS_VISIBLE_COLS];
   base.dividends.mobileView = false;
+  base.changeLog = [];
   applyLocalOfficialQuotesToEquities(base);
   return base;
 }
@@ -140,8 +142,10 @@ function loadPersistedData() {
         ...fresh.dividends,
         ...(parsed.dividends || {}),
         visibleColumns: parsed.dividends?.visibleColumns?.length ? parsed.dividends.visibleColumns : fresh.dividends.visibleColumns
-      }
+      },
+      changeLog: Array.isArray(parsed.changeLog) ? [...parsed.changeLog] : []
     };
+    ensureRetroactiveChangeLog(merged);
     applyLocalOfficialQuotesToEquities(merged);
     return merged;
   } catch {
@@ -247,18 +251,34 @@ export function createStore() {
     updateData(mutator, shouldPersist = true, options = {}) {
       mutator(data);
       const isUserMutation = shouldPersist && !options.silentSync;
-      if (isUserMutation) stampUserChange();
+      if (isUserMutation) {
+        stampUserChange();
+        if (options.audit && options.audit.action) {
+          appendChangeLogEntry(data, {
+            category: options.audit.category || 'General',
+            action: options.audit.action,
+            detail: options.audit.detail || '',
+            source: options.audit.source || 'Usuario'
+          });
+        }
+      }
       if (shouldPersist) persist();
       notify();
       if (isUserMutation) notifyUserChange();
     },
-    mutateEquitiesWithUndo(label, mutator) {
+    mutateEquitiesWithUndo(label, mutator, detail = '') {
       const snapshot = deepClone(data.equities);
       const hist = Array.isArray(data.equitiesConfig.undoHistory) ? [...data.equitiesConfig.undoHistory] : [];
       hist.push({ ts: Date.now(), label, snapshot });
       data.equitiesConfig.undoHistory = hist.slice(-MAX_EQUITY_UNDO_STEPS);
       mutator(data);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Acciones',
+        action: label,
+        detail,
+        source: 'Edición usuario'
+      });
       persist();
       notify();
       notifyUserChange();
@@ -270,6 +290,12 @@ export function createStore() {
       data.equitiesConfig.undoHistory = hist;
       data.equities = deepClone(entry.snapshot);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Acciones',
+        action: `Deshacer: ${entry.label}`,
+        detail: 'Revertido el último cambio en Acciones',
+        source: 'Deshacer'
+      });
       persist();
       ui.toast = {
         type: 'info',
@@ -280,13 +306,19 @@ export function createStore() {
       notifyUserChange();
       return entry;
     },
-    mutateLiquidityWithUndo(label, mutator) {
+    mutateLiquidityWithUndo(label, mutator, detail = '') {
       const snapshot = deepClone(data.liquidity);
       const hist = Array.isArray(data.liquidityConfig?.undoHistory) ? [...data.liquidityConfig.undoHistory] : [];
       hist.push({ ts: Date.now(), label, snapshot });
       data.liquidityConfig = { undoHistory: hist.slice(-MAX_LIQUIDITY_UNDO_STEPS) };
       mutator(data);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Liquidez',
+        action: label,
+        detail,
+        source: 'Edición usuario'
+      });
       persist();
       notify();
       notifyUserChange();
@@ -298,6 +330,12 @@ export function createStore() {
       data.liquidityConfig = { undoHistory: hist };
       data.liquidity = deepClone(entry.snapshot);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Liquidez',
+        action: `Deshacer: ${entry.label}`,
+        detail: 'Revertido el último cambio en Liquidez',
+        source: 'Deshacer'
+      });
       persist();
       ui.toast = {
         type: 'info',
@@ -337,13 +375,22 @@ export function createStore() {
         },
         liquidityConfig: {
           undoHistory: []
-        }
+        },
+        changeLog: Array.isArray(jsonObj.changeLog) ? [...jsonObj.changeLog] : []
       };
       if (options.fromDrive) {
         data.meta.hasUserChanges = true;
         data.meta.updatedAt = jsonObj?.meta?.updatedAt || new Date().toISOString();
+        ensureRetroactiveChangeLog(data);
       } else {
         stampUserChange();
+        ensureRetroactiveChangeLog(data);
+        appendChangeLogEntry(data, {
+          category: 'Copia de seguridad',
+          action: 'Importación JSON completo',
+          detail: `${data.equities?.length || 0} acciones · ${data.liquidity?.length || 0} cuentas de efectivo`,
+          source: 'Importación JSON'
+        });
       }
       applyLocalOfficialQuotesToEquities(data);
       persist();

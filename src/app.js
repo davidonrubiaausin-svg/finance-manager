@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.14.4';
+const APP_BUILD_VERSION = '2026.12.15.1';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -25,6 +25,8 @@ import {
 } from './core/marketQuotes.js';
 import { computeGlobalPortfolio } from './core/quant.js';
 import { parseOptionsTrackerXlsx, parseDividendsTrackerXlsx } from './core/xlsxParser.js';
+import { downloadXlsxFile } from './core/xlsxExport.js';
+import { buildChangeTrackWorkbookSheets } from './core/changeTracker.js';
 import {
   exportToJsonFile,
   downloadTextFile,
@@ -812,6 +814,13 @@ export function initPatrimonioApp(mountNode) {
         d.options.lastUploadAt = todayIso;
         d.options.columns = parsed.columns;
         d.options.rows = parsed.rows;
+      }, true, {
+        audit: {
+          category: 'Opciones',
+          action: `Carga Excel Opciones (${file.name})`,
+          detail: `${parsed.stats.total} oper. procesadas (${parsed.stats.newCount} nuevas)`,
+          source: 'Plantilla XLSX'
+        }
       });
       store.updateUi((u) => {
         u.optionsFilter.syncNotice = `${parsed.stats.total} operaciones procesadas desde "${parsed.sheetName}" (${parsed.stats.existingCount} ya registradas, ${parsed.stats.newCount} nuevas).`;
@@ -833,6 +842,13 @@ export function initPatrimonioApp(mountNode) {
         d.dividends.lastUploadAt = todayIso;
         d.dividends.columns = parsed.columns;
         d.dividends.rows = parsed.rows;
+      }, true, {
+        audit: {
+          category: 'Dividendos',
+          action: `Carga Excel Dividendos (${file.name})`,
+          detail: `${parsed.stats.total} registros (${parsed.stats.newCount} nuevos)`,
+          source: 'Plantilla XLSX'
+        }
       });
       store.updateUi((u) => {
         u.dividendsFilter.syncNotice = `${parsed.stats.total} registros sincronizados desde "${parsed.sheetName}" (${parsed.stats.existingCount} ya registrados, ${parsed.stats.newCount} nuevos).`;
@@ -1006,6 +1022,14 @@ export function initPatrimonioApp(mountNode) {
       return;
     }
 
+    if (action === 'export-change-track-xlsx') {
+      const sheets = buildChangeTrackWorkbookSheets(store.getData(), loadGdriveConfig());
+      const todayIso = new Date().toISOString().slice(0, 10);
+      downloadXlsxFile(`finance_manager_track_cambios_${todayIso}.xlsx`, sheets);
+      store.showToast('Excel (.xlsx) con el track de cambios descargado.');
+      return;
+    }
+
     if (action === 'force-app-update') {
       store.updateUi((u) => { u.openDropdown = null; });
       if (typeof window === 'undefined') return;
@@ -1158,9 +1182,13 @@ export function initPatrimonioApp(mountNode) {
         store.updateUi((u) => { u.modal = null; });
         return;
       }
-      store.mutateEquitiesWithUndo(`Eliminación de ${pos.ticker}`, (d) => {
-        d.equities = d.equities.filter((p) => p.id !== id);
-      });
+      store.mutateEquitiesWithUndo(
+        `Eliminación de ${pos.ticker}`,
+        (d) => {
+          d.equities = d.equities.filter((p) => p.id !== id);
+        },
+        `${formatNumberEU(pos.shares, 2)} acc. · Compra ${formatCurrencyEU(pos.avgPrice, pos.currency)} · ${pos.broker || '—'}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: `${pos.ticker} eliminada de la cartera (puedes usar ↶ Deshacer).` };
@@ -1239,8 +1267,16 @@ export function initPatrimonioApp(mountNode) {
 
     if (action === 'delete-btc-tx') {
       const id = actionEl.getAttribute('data-id');
+      const tx = store.getData().bitcoin.transactions.find((t) => t.id === id);
       store.updateData((d) => {
         d.bitcoin.transactions = d.bitcoin.transactions.filter((t) => t.id !== id);
+      }, true, {
+        audit: {
+          category: 'Bitcoin',
+          action: 'Eliminación de operación BTC',
+          detail: tx ? `${tx.type} ${tx.amountBtc} BTC @ ${formatCurrencyEU(tx.unitPrice, tx.currency)}` : '',
+          source: 'Edición usuario'
+        }
       });
       store.showToast('Operación de Bitcoin eliminada.');
       return;
@@ -1322,9 +1358,13 @@ export function initPatrimonioApp(mountNode) {
         store.updateUi((u) => { u.modal = null; });
         return;
       }
-      store.mutateLiquidityWithUndo(`Eliminación de ${acc.broker}`, (d) => {
-        d.liquidity = d.liquidity.filter((a) => a.id !== id);
-      });
+      store.mutateLiquidityWithUndo(
+        `Eliminación de ${acc.broker}`,
+        (d) => {
+          d.liquidity = d.liquidity.filter((a) => a.id !== id);
+        },
+        `${acc.accountName || 'Cuenta'} · ${formatCurrencyEU(acc.balance, acc.currency)}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: `${acc.broker} (${acc.accountName}) eliminada (puedes usar ↶ Deshacer).` };
@@ -1753,27 +1793,31 @@ export function initPatrimonioApp(mountNode) {
       const quoteSource = resolved?.source || 'Pendiente feed oficial (ref. compra)';
       const quoteStatus = resolved && resolved.price > 0 ? 'OFFICIAL' : 'PENDING';
 
-      store.mutateEquitiesWithUndo(`Alta de ${ticker}`, (d) => {
-        d.equities.push({
-          id: `eq-${Date.now()}`,
-          ticker,
-          name,
-          sector,
-          shares,
-          avgPrice,
-          currentPrice: officialPrice,
-          prevCloseDate,
-          quoteExchange: resolved?.exchange || '',
-          quoteSource,
-          quoteStatus,
-          currency,
-          broker,
-          purchaseDate,
-          pre2027,
-          realizedPnlLocal: 0,
-          lots: [{ date: purchaseDate, pre2027, shares, price: avgPrice, currency, broker }]
-        });
-      });
+      store.mutateEquitiesWithUndo(
+        `Alta de ${ticker}`,
+        (d) => {
+          d.equities.push({
+            id: `eq-${Date.now()}`,
+            ticker,
+            name,
+            sector,
+            shares,
+            avgPrice,
+            currentPrice: officialPrice,
+            prevCloseDate,
+            quoteExchange: resolved?.exchange || '',
+            quoteSource,
+            quoteStatus,
+            currency,
+            broker,
+            purchaseDate,
+            pre2027,
+            realizedPnlLocal: 0,
+            lots: [{ date: purchaseDate, pre2027, shares, price: avgPrice, currency, broker }]
+          });
+        },
+        `${formatNumberEU(shares, 2)} acc. · Compra ${formatCurrencyEU(avgPrice, currency)} · ${broker}`
+      );
 
       store.updateUi((u) => {
         u.modal = null;
@@ -1801,6 +1845,7 @@ export function initPatrimonioApp(mountNode) {
       const label = subMode === 'ADD_LOT'
         ? `Compra adicional en ${existingPos.ticker}`
         : `Edición de ${existingPos.ticker}`;
+      let auditDetail = '';
 
       store.mutateEquitiesWithUndo(label, (d) => {
         const pos = d.equities.find((p) => p.id === id);
@@ -1822,7 +1867,9 @@ export function initPatrimonioApp(mountNode) {
           pos.purchaseDate = purchaseDate;
           if (!Array.isArray(pos.lots)) pos.lots = [];
           pos.lots.push({ date: purchaseDate, pre2027, shares: addShares, price: lotPrice, currency: lotCur, broker: lotBroker });
+          auditDetail = `+${formatNumberEU(addShares, 2)} acc. a ${formatCurrencyEU(lotPrice, lotCur)} · Total: ${formatNumberEU(totalShares, 2)} acc.`;
         } else {
+          const prevShares = pos.shares;
           pos.name = String(fd.get('name') || pos.name).trim();
           pos.sector = String(fd.get('sector') || pos.sector).trim();
           pos.shares = Math.max(0, parseNumberFlexible(fd.get('shares')));
@@ -1832,9 +1879,17 @@ export function initPatrimonioApp(mountNode) {
           pos.pre2027 = pre2027;
           pos.purchaseDate = purchaseDate;
           pos.lots = [{ date: purchaseDate, pre2027, shares: pos.shares, price: pos.avgPrice, currency: pos.currency, broker: pos.broker }];
+          auditDetail = `Acciones: ${formatNumberEU(prevShares, 2)} → ${formatNumberEU(pos.shares, 2)} · Compra: ${formatCurrencyEU(pos.avgPrice, pos.currency)} · ${pos.broker}`;
         }
         applyLocalOfficialQuotesToEquities(d);
-      });
+      }, '');
+
+      // Enriquecer detalle de última entrada recién registrada
+      const lastEntry = store.getData().changeLog?.[0];
+      if (lastEntry && auditDetail) {
+        lastEntry.detail = auditDetail;
+        store.updateData(() => {}, true, { silentSync: true });
+      }
 
       store.updateUi((u) => {
         u.modal = null;
@@ -1848,6 +1903,13 @@ export function initPatrimonioApp(mountNode) {
       const apiKey = String(fd.get('apiKey') || '').trim();
       store.updateData((d) => {
         d.equitiesConfig.quotesConfig = { provider, apiKey };
+      }, true, {
+        audit: {
+          category: 'Configuración',
+          action: 'Actualización de proveedor de cotizaciones',
+          detail: `Proveedor: ${provider}`,
+          source: 'Configuración Feed'
+        }
       });
       store.updateUi((u) => { u.modal = null; });
       syncOfficialQuotes(false);
@@ -1862,13 +1924,18 @@ export function initPatrimonioApp(mountNode) {
 
       const acc = store.getData().liquidity.find((a) => a.id === id);
       if (!acc) return;
-      store.mutateLiquidityWithUndo(`Ajuste saldo ${acc.broker}`, (d) => {
-        const item = d.liquidity.find((a) => a.id === id);
-        if (item) {
-          item.balance = Math.max(0, numVal);
-          item.lastUpdated = new Date().toISOString().slice(0, 10);
-        }
-      });
+      const prevBal = acc.balance;
+      store.mutateLiquidityWithUndo(
+        `Ajuste saldo ${acc.broker}`,
+        (d) => {
+          const item = d.liquidity.find((a) => a.id === id);
+          if (item) {
+            item.balance = Math.max(0, numVal);
+            item.lastUpdated = new Date().toISOString().slice(0, 10);
+          }
+        },
+        `${acc.accountName || 'Cuenta'}: ${formatCurrencyEU(prevBal, acc.currency)} → ${formatCurrencyEU(Math.max(0, numVal), acc.currency)}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: 'Saldo actualizado en tiempo real.' };
@@ -1908,6 +1975,13 @@ export function initPatrimonioApp(mountNode) {
         } else {
           d.bitcoin.transactions.push(txObj);
         }
+      }, true, {
+        audit: {
+          category: 'Bitcoin',
+          action: id ? `Edición operación BTC (${type})` : `Nueva operación BTC (${type})`,
+          detail: `${formatNumberEU(amountBtc, 6)} BTC @ ${formatCurrencyEU(unitPrice, currency)} · ${custody}`,
+          source: 'Edición usuario'
+        }
       });
       store.updateUi((u) => {
         u.modal = null;
@@ -1926,24 +2000,28 @@ export function initPatrimonioApp(mountNode) {
       const lastUpdated = String(fd.get('lastUpdated') || new Date().toISOString().slice(0, 10));
       const notes = String(fd.get('notes') || '').trim();
 
-      store.mutateLiquidityWithUndo(id ? `Edición ${broker}` : `Alta ${broker}`, (d) => {
-        const accObj = {
-          id: id || `cash-${Date.now()}`,
-          broker,
-          accountName,
-          currency,
-          balance,
-          apy,
-          lastUpdated,
-          notes
-        };
-        if (id) {
-          const idx = d.liquidity.findIndex((a) => a.id === id);
-          if (idx >= 0) d.liquidity[idx] = accObj;
-        } else {
-          d.liquidity.push(accObj);
-        }
-      });
+      store.mutateLiquidityWithUndo(
+        id ? `Edición ${broker}` : `Alta ${broker}`,
+        (d) => {
+          const accObj = {
+            id: id || `cash-${Date.now()}`,
+            broker,
+            accountName,
+            currency,
+            balance,
+            apy,
+            lastUpdated,
+            notes
+          };
+          if (id) {
+            const idx = d.liquidity.findIndex((a) => a.id === id);
+            if (idx >= 0) d.liquidity[idx] = accObj;
+          } else {
+            d.liquidity.push(accObj);
+          }
+        },
+        `${accountName || 'Cuenta'} · ${formatCurrencyEU(balance, currency)}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: 'Cuenta de liquidez guardada (puedes usar ↶ Deshacer).' };
@@ -1978,6 +2056,13 @@ export function initPatrimonioApp(mountNode) {
         else {
           d.performanceSeries.push(pt);
           d.performanceSeries.sort((a, b) => a.date.localeCompare(b.date));
+        }
+      }, true, {
+        audit: {
+          category: 'Resumen Global',
+          action: `Corte Base 100 (${formatDateEU(date)})`,
+          detail: `Cartera: ${formatNumberEU(pt.portfolio, 2)} · Acciones: ${formatNumberEU(pt.equities, 2)}`,
+          source: 'Edición usuario'
         }
       });
       store.updateUi((u) => {

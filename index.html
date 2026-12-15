@@ -2690,6 +2690,616 @@ async function parseDividendsTrackerXlsx(arrayBuffer, previousRows = []) {
   };
 }
 
+/* === src/core/xlsxExport.js === */
+// Generador nativo de libros Excel (.xlsx) sin dependencias externas (compatible con CSP estricto, navegador y Node)
+// Genera un paquete OpenXML estándar con contenedor PKZIP (método STORE + CRC-32) compatible con Excel, Google Sheets y LibreOffice.
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function encodeUtf8(str) {
+  return new TextEncoder().encode(String(str ?? ''));
+}
+
+function escapeXml(str) {
+  return String(str ?? '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function sanitizeSheetName(name, index) {
+  const cleaned = String(name || `Hoja ${index + 1}`)
+    .replace(/[\\/*?:[\]]/g, ' ')
+    .trim()
+    .slice(0, 31);
+  return cleaned || `Hoja ${index + 1}`;
+}
+
+function toExcelColName(colIndexZeroBased) {
+  let n = colIndexZeroBased + 1;
+  let s = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function computeColumnWidths(headers, rows) {
+  const colCount = Math.max(
+    headers.length,
+    ...rows.map((r) => (Array.isArray(r) ? r.length : 0))
+  );
+  const widths = new Array(colCount).fill(14);
+
+  const inspectRow = (row, pad = 4) => {
+    for (let c = 0; c < colCount; c++) {
+      const val = String(row?.[c] ?? '');
+      const maxLine = val.split(/\r?\n/).reduce((mx, line) => Math.max(mx, line.length), 0);
+      widths[c] = Math.min(62, Math.max(widths[c], maxLine + pad));
+    }
+  };
+
+  inspectRow(headers, 5);
+  rows.forEach((r) => inspectRow(r, 3));
+  return widths;
+}
+
+function buildWorksheetXml(sheet) {
+  const headers = Array.isArray(sheet.headers) ? sheet.headers : [];
+  const rows = Array.isArray(sheet.rows) ? sheet.rows : [];
+  const colCount = Math.max(1, headers.length, ...rows.map((r) => (Array.isArray(r) ? r.length : 0)));
+  const widths = computeColumnWidths(headers, rows);
+  const lastCol = toExcelColName(colCount - 1);
+  const totalRows = 1 + rows.length;
+
+  const colsXml = widths
+    .map((w, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${w.toFixed(1)}" customWidth="1"/>`)
+    .join('');
+
+  const buildCell = (val, rowNum, colIdx, styleIdx) => {
+    const ref = `${toExcelColName(colIdx)}${rowNum}`;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return `<c r="${ref}" s="${styleIdx}"><v>${val}</v></c>`;
+    }
+    const text = String(val ?? '');
+    const needsPreserve = /^\s|\s$|\n/.test(text);
+    const spaceAttr = needsPreserve ? ' xml:space="preserve"' : '';
+    return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t${spaceAttr}>${escapeXml(text)}</t></is></c>`;
+  };
+
+  const headerCells = headers.map((h, cIdx) => buildCell(h, 1, cIdx, 1)).join('');
+  const headerRowXml = `<row r="1" ht="24" customHeight="1">${headerCells}</row>`;
+
+  const bodyRowsXml = rows
+    .map((row, rIdx) => {
+      const rowNum = rIdx + 2;
+      const cells = [];
+      for (let cIdx = 0; cIdx < colCount; cIdx++) {
+        cells.push(buildCell(row?.[cIdx] ?? '', rowNum, cIdx, 0));
+      }
+      return `<row r="${rowNum}">${cells.join('')}</row>`;
+    })
+    .join('');
+
+  return (
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<dimension ref="A1:${lastCol}${totalRows}"/>` +
+    `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
+    `<sheetFormatPr defaultRowHeight="19"/>` +
+    `<cols>${colsXml}</cols>` +
+    `<sheetData>${headerRowXml}${bodyRowsXml}</sheetData>` +
+    `<autoFilter ref="A1:${lastCol}${totalRows}"/>` +
+    `</worksheet>`
+  );
+}
+
+function buildStylesXml() {
+  return (
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<fonts count="2">` +
+    `<font><sz val="10"/><color rgb="FF111827"/><name val="Calibri"/></font>` +
+    `<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>` +
+    `</fonts>` +
+    `<fills count="3">` +
+    `<fill><patternFill patternType="none"/></fill>` +
+    `<fill><patternFill patternType="gray125"/></fill>` +
+    `<fill><patternFill patternType="solid"><fgColor rgb="FF1B365D"/><bgColor indexed="64"/></patternFill></fill>` +
+    `</fills>` +
+    `<borders count="2">` +
+    `<border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom></border>` +
+    `<border><left style="thin"><color rgb="FF1B365D"/></left><right style="thin"><color rgb="FF1B365D"/></right><top style="thin"><color rgb="FF1B365D"/></top><bottom style="thin"><color rgb="FF1B365D"/></bottom></border>` +
+    `</borders>` +
+    `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+    `<cellXfs count="2">` +
+    `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1" applyBorder="1"><alignment vertical="top" wrapText="1"/></xf>` +
+    `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>` +
+    `</cellXfs>` +
+    `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+    `</styleSheet>`
+  );
+}
+
+function buildZipBytes(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  const now = new Date();
+  const dosTime =
+    ((now.getHours() & 0x1f) << 11) |
+    ((now.getMinutes() & 0x3f) << 5) |
+    ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
+
+  for (const entry of entries) {
+    const nameBytes = encodeUtf8(entry.name);
+    const dataBytes = typeof entry.content === 'string' ? encodeUtf8(entry.content) : entry.content;
+    const sum = crc32(dataBytes);
+    const size = dataBytes.length;
+
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lfh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8
+    lv.setUint16(8, 0, true); // STORE
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, sum, true);
+    lv.setUint32(18, size, true);
+    lv.setUint32(22, size, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lfh.set(nameBytes, 30);
+
+    localParts.push(lfh, dataBytes);
+
+    const cdh = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(cdh.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, sum, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    cdh.set(nameBytes, 46);
+
+    centralParts.push(cdh);
+    offset += lfh.length + size;
+  }
+
+  const centralOffset = offset;
+  let centralSize = 0;
+  for (const c of centralParts) centralSize += c.length;
+
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, centralOffset, true);
+  ev.setUint16(20, 0, true);
+
+  const totalLen = centralOffset + centralSize + eocd.length;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const p of localParts) {
+    out.set(p, pos);
+    pos += p.length;
+  }
+  for (const c of centralParts) {
+    out.set(c, pos);
+    pos += c.length;
+  }
+  out.set(eocd, pos);
+  return out;
+}
+
+/**
+ * Construye un archivo binario .xlsx válido a partir de [{ name, headers, rows }].
+ */
+function buildXlsxUint8Array(sheets) {
+  const normalizedSheets = (Array.isArray(sheets) && sheets.length ? sheets : [{ name: 'Datos', headers: [], rows: [] }]).map(
+    (s, idx) => ({
+      ...s,
+      name: sanitizeSheetName(s.name, idx)
+    })
+  );
+
+  const contentTypesOverrides = normalizedSheets
+    .map(
+      (_, idx) =>
+        `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    )
+    .join('');
+
+  const contentTypesXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+    `<Default Extension="xml" ContentType="application/xml"/>` +
+    `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+    contentTypesOverrides +
+    `</Types>`;
+
+  const rootRelsXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+    `</Relationships>`;
+
+  const sheetDefsXml = normalizedSheets
+    .map((s, idx) => `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`)
+    .join('');
+
+  const workbookXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+    `<sheets>${sheetDefsXml}</sheets>` +
+    `</workbook>`;
+
+  const wbRelsXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    normalizedSheets
+      .map(
+        (_, idx) =>
+          `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+      )
+      .join('') +
+    `<Relationship Id="rId${normalizedSheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+    `</Relationships>`;
+
+  const entries = [
+    { name: '[Content_Types].xml', content: contentTypesXml },
+    { name: '_rels/.rels', content: rootRelsXml },
+    { name: 'xl/workbook.xml', content: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', content: wbRelsXml },
+    { name: 'xl/styles.xml', content: buildStylesXml() },
+    ...normalizedSheets.map((s, idx) => ({
+      name: `xl/worksheets/sheet${idx + 1}.xml`,
+      content: buildWorksheetXml(s)
+    }))
+  ];
+
+  return buildZipBytes(entries);
+}
+function downloadXlsxFile(filename, sheets) {
+  const bytes = buildXlsxUint8Array(sheets);
+  const blob = new Blob([bytes], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* === src/core/changeTracker.js === */
+// Registro persistente de cambios de cartera + historial retroactivo de versiones de la app desde su subida inicial
+const MAX_CHANGE_LOG_ENTRIES = 500;
+
+/**
+ * Historial retroactivo completo de evoluciones desplegadas en la app desde la subida inicial a GitHub.
+ */
+const APP_RELEASE_HISTORY = [
+  {
+    version: '2026.12.15.1',
+    dateCet: '15/12/2026 16:00 CET',
+    commit: 'pendiente',
+    area: 'Resumen Global · Auditoría Excel',
+    summary: 'Botón "Track cambios (.xlsx)" en Resumen Global + registro automático de cambios',
+    details: 'Exportación a Excel (.xlsx) en dos hojas: historial completo de cambios de la cartera (registrando altas, ediciones, eliminaciones, deshacer, Excel, Bitcoin, liquidez y sincronizaciones) y evolución retroactiva de la aplicación desde su publicación inicial.'
+  },
+  {
+    version: '2026.12.14.4',
+    dateCet: '14/12/2026 12:18 CET',
+    commit: 'ba531fd',
+    area: 'Móvil PWA · Menús · Google Drive',
+    summary: 'Conservación de scroll horizontal en pestañas, ajuste de menú Datos JSON/CSV y sesión Drive persistente',
+    details: 'Corregido el salto al inicio al pulsar Opciones o Dividendos en móvil; encuadre automático de desplegables dentro del viewport; persistencia del token temporal OAuth de Google Drive, auto-sync al volver a primer plano y avisos Drive ↑ Subir / Drive ↻ Sincronizar.'
+  },
+  {
+    version: '2026.12.14.3',
+    dateCet: '14/12/2026 11:57 CET',
+    commit: 'e333474',
+    area: 'PWA Móvil · Actualizaciones',
+    summary: 'Service Worker v3 e indicador visible de versión en Datos JSON/CSV',
+    details: 'Actualizado Service Worker a finance-manager-shell-v3 con cache: no-store en HTML, mensaje SW_ACTIVATED para recarga automática y etiqueta visible de versión en el menú.'
+  },
+  {
+    version: '2026.12.14.2b',
+    dateCet: '14/12/2026 11:41 CET',
+    commit: '0409c7d',
+    area: 'Acciones · Cotizaciones Oficiales',
+    summary: 'Cierres oficiales Nasdaq corregidos para MELI y ASML (11/12/2026)',
+    details: 'Añadida MELI (1.456,27 USD, NASDAQ) y separada ASML NASDAQ (1.313,11 USD) de ASML.AS Euronext Amsterdam (1.214,80 EUR), validando coherencia de divisa en resolveLocalOfficialPrevClose.'
+  },
+  {
+    version: '2026.12.14.2',
+    dateCet: '14/12/2026 11:27 CET',
+    commit: 'a5a9f31',
+    area: 'Menú Datos · PWA Móvil',
+    summary: 'Eliminación de "Restaurar datos de ejemplo precargados" y actualización SW v2',
+    details: 'Retirada la opción de restaurar datos demo del menú Datos JSON/CSV, sustituida por "↻ Actualizar versión de la app" junto con mejoras de caché en sw.js v2.'
+  },
+  {
+    version: '2026.12.14.1c',
+    dateCet: '14/12/2026 11:20 CET',
+    commit: 'c83d873',
+    area: 'Resumen Global · KPIs',
+    summary: 'Tarjetas Rentabilidad y Máximo Drawdown sin completar hasta el 01/01/2027',
+    details: 'Bloqueo visual de métricas TWR/TIR y Drawdown previo a 2027 para alinear los KPIs con el inicio de medición de cartera el 01/01/2027.'
+  },
+  {
+    version: '2026.12.14.1b',
+    dateCet: '14/12/2026 11:09 CET',
+    commit: '8f83059',
+    area: 'Resumen Global · Gráficas · Scroll',
+    summary: 'Gráfica normalizada en blanco antes de 2027 y conservación de scroll en filtros',
+    details: 'La gráfica de evolución patrimonial Base 100 (cartera e índices) permanece en blanco hasta el 01/01/2027 y los filtros de Rentas netas generadas ya no devuelven el scroll hacia arriba.'
+  },
+  {
+    version: '2026.12.14.1',
+    dateCet: '14/12/2026 10:56 CET',
+    commit: 'a576cf3',
+    area: 'PWA · Android y Escritorio',
+    summary: 'Habilitada instalación nativa como aplicación (manifest, iconos PNG y Service Worker v1)',
+    details: 'Incorporados manifest.webmanifest, iconos de 192 px / 512 px / maskable y Service Worker ligero para instalar Finance Manager como app nativa en Android y escritorio.'
+  },
+  {
+    version: '2026.12.14.0',
+    dateCet: '14/12/2026 09:16 CET',
+    commit: '4c54bb1',
+    area: 'Lanzamiento Inicial',
+    summary: 'Publicación inicial de Finance Manager en GitHub Pages con sincronización Google Drive',
+    details: 'Versión completa con 6 pestañas (Resumen Global, Acciones, Bitcoin, Liquidez, Opciones, Dividendos), formato europeo, FX BCE 12:00 CET, BTC horario, parser Excel .xlsx, Undo 5 pasos, datos ficticios en Opciones/Dividendos y respaldo Google Drive.'
+  }
+];
+function formatMadridDateTime(input) {
+  if (!input) return '—';
+  const d = typeof input === 'number' ? new Date(input) : new Date(String(input));
+  if (Number.isNaN(d.getTime())) return String(input);
+  try {
+    const parts = new Intl.DateTimeFormat('es-ES', {
+      timeZone: 'Europe/Madrid',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    }).formatToParts(d);
+    const get = (t) => parts.find((p) => p.type === t)?.value || '00';
+    return `${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')}:${get('second')}`;
+  } catch {
+    return d.toISOString().replace('T', ' ').slice(0, 19);
+  }
+}
+function appendChangeLogEntry(data, { category, action, detail = '', source = 'Usuario', ts = null, id = null } = {}) {
+  if (!data || !action) return null;
+  if (!Array.isArray(data.changeLog)) data.changeLog = [];
+
+  const stampMs = ts ? (typeof ts === 'number' ? ts : Date.parse(String(ts))) : Date.now();
+  const safeMs = Number.isFinite(stampMs) ? stampMs : Date.now();
+  const iso = new Date(safeMs).toISOString();
+  const entryId = id || `chg-${safeMs}-${Math.random().toString(36).slice(2, 7)}`;
+
+  if (data.changeLog.some((e) => e.id === entryId)) return null;
+
+  const entry = {
+    id: entryId,
+    ts: iso,
+    category: String(category || 'General'),
+    action: String(action),
+    detail: String(detail || ''),
+    source: String(source || 'Usuario')
+  };
+
+  data.changeLog.unshift(entry);
+  if (data.changeLog.length > MAX_CHANGE_LOG_ENTRIES) {
+    data.changeLog = data.changeLog.slice(0, MAX_CHANGE_LOG_ENTRIES);
+  }
+  return entry;
+}
+
+/**
+ * Reconstruye hitos retroactivos recuperables de datos guardados antes de activar changeLog
+ * (historial Undo de Acciones/Liquidez, últimas cargas Excel y marca temporal de edición previa).
+ */
+function ensureRetroactiveChangeLog(data) {
+  if (!data) return [];
+  if (!Array.isArray(data.changeLog)) data.changeLog = [];
+
+  const existingIds = new Set(data.changeLog.map((e) => e.id));
+  const addRetro = (entry) => {
+    if (!entry.id || existingIds.has(entry.id)) return;
+    existingIds.add(entry.id);
+    data.changeLog.push(entry);
+  };
+
+  const eqUndo = Array.isArray(data.equitiesConfig?.undoHistory) ? data.equitiesConfig.undoHistory : [];
+  eqUndo.forEach((u) => {
+    if (!u || !u.label) return;
+    const ms = Number(u.ts) || Date.now();
+    addRetro({
+      id: `retro-eq-${ms}-${String(u.label).slice(0, 24)}`,
+      ts: new Date(ms).toISOString(),
+      category: 'Acciones',
+      action: u.label,
+      detail: 'Recuperado automáticamente del historial previo de Acciones (Undo)',
+      source: 'Recuperado (previo)'
+    });
+  });
+
+  const liqUndo = Array.isArray(data.liquidityConfig?.undoHistory) ? data.liquidityConfig.undoHistory : [];
+  liqUndo.forEach((u) => {
+    if (!u || !u.label) return;
+    const ms = Number(u.ts) || Date.now();
+    addRetro({
+      id: `retro-liq-${ms}-${String(u.label).slice(0, 24)}`,
+      ts: new Date(ms).toISOString(),
+      category: 'Liquidez',
+      action: u.label,
+      detail: 'Recuperado automáticamente del historial previo de Liquidez (Undo)',
+      source: 'Recuperado (previo)'
+    });
+  });
+
+  if (data.options?.lastUploadAt && data.options?.lastUploadName && data.meta?.hasUserChanges) {
+    addRetro({
+      id: `retro-opt-${data.options.lastUploadAt}-${data.options.lastUploadName}`,
+      ts: `${data.options.lastUploadAt}T12:00:00.000Z`,
+      category: 'Opciones',
+      action: `Carga Excel Opciones: ${data.options.lastUploadName}`,
+      detail: `${data.options.rows?.length || 0} operaciones registradas`,
+      source: 'Recuperado (previo)'
+    });
+  }
+
+  if (data.dividends?.lastUploadAt && data.dividends?.lastUploadName && data.meta?.hasUserChanges) {
+    addRetro({
+      id: `retro-div-${data.dividends.lastUploadAt}-${data.dividends.lastUploadName}`,
+      ts: `${data.dividends.lastUploadAt}T12:00:00.000Z`,
+      category: 'Dividendos',
+      action: `Carga Excel Dividendos: ${data.dividends.lastUploadName}`,
+      detail: `${data.dividends.rows?.length || 0} registros en tabla`,
+      source: 'Recuperado (previo)'
+    });
+  }
+
+  if (data.meta?.hasUserChanges && data.meta?.updatedAt && data.changeLog.length === 0) {
+    addRetro({
+      id: `retro-meta-${data.meta.updatedAt}`,
+      ts: data.meta.updatedAt,
+      category: 'Cartera',
+      action: 'Última modificación guardada previa al registro detallado',
+      detail: `${data.equities?.length || 0} acciones · ${data.liquidity?.length || 0} cuentas · ${data.bitcoin?.transactions?.length || 0} mov. BTC`,
+      source: 'Recuperado (previo)'
+    });
+  }
+
+  data.changeLog.sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0));
+  if (data.changeLog.length > MAX_CHANGE_LOG_ENTRIES) {
+    data.changeLog = data.changeLog.slice(0, MAX_CHANGE_LOG_ENTRIES);
+  }
+  return data.changeLog;
+}
+
+/**
+ * Prepara las 2 hojas del libro Excel (.xlsx) descargable desde Resumen Global:
+ * 1) Cambios Cartera (acciones/movimientos del usuario + hitos recuperados)
+ * 2) Evolución App (changelog retroactivo completo desde la subida inicial)
+ */
+function buildChangeTrackWorkbookSheets(data, gdriveCfg = null) {
+  ensureRetroactiveChangeLog(data);
+  const logItems = [...(data?.changeLog || [])];
+
+  if (gdriveCfg?.lastSyncAt) {
+    const syncId = `gdrive-last-${gdriveCfg.lastSyncAt}`;
+    if (!logItems.some((i) => i.id === syncId)) {
+      logItems.push({
+        id: syncId,
+        ts: gdriveCfg.lastSyncAt,
+        category: 'Google Drive',
+        action: 'Última sincronización en la nube',
+        detail: gdriveCfg.userEmail ? `Cuenta: ${gdriveCfg.userEmail}` : 'Archivo Finance Manager/finance_manager_data.json',
+        source: 'Google Drive'
+      });
+    }
+  }
+
+  logItems.sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0));
+
+  const portfolioRows = logItems.length
+    ? logItems.map((item) => [
+        formatMadridDateTime(item.ts),
+        item.category || 'General',
+        item.action || '—',
+        item.detail || '',
+        item.source || 'Usuario'
+      ])
+    : [
+        [
+          formatMadridDateTime(Date.now()),
+          'Inicio',
+          'Registro automático activado',
+          'Aún no se han realizado ediciones manuales sobre la cartera desde esta versión; a partir de ahora cada cambio quedará guardado aquí.',
+          'Sistema'
+        ]
+      ];
+
+  const appRows = APP_RELEASE_HISTORY.map((rel) => [
+    rel.version,
+    rel.dateCet,
+    rel.commit,
+    rel.area,
+    rel.summary,
+    rel.details
+  ]);
+
+  return [
+    {
+      name: 'Cambios Cartera',
+      headers: ['Fecha / Hora (Madrid)', 'Sección', 'Cambio realizado', 'Detalle', 'Origen'],
+      rows: portfolioRows
+    },
+    {
+      name: 'Evolución App',
+      headers: ['Versión', 'Fecha / Hora (Madrid)', 'Commit', 'Área', 'Resumen del cambio', 'Detalle completo'],
+      rows: appRows
+    }
+  ];
+}
+
 /* === src/core/csvJsonIo.js === */
 // Utilidades de exportación e importación en formato JSON y CSV (compatible con Excel europeo con ';' o ',')
 function downloadTextFile(filename, content, mimeType = 'text/plain;charset=utf-8') {
@@ -3264,6 +3874,7 @@ function buildGdriveShareableSetupUrl(clientId) {
 // Gestión centralizada de estado reactivo, persistencia en localStorage, historiales Undo (5 pasos) e importación/exportación JSON
 
 
+
 const STORAGE_KEY = 'finance_manager_store_v4';
 const MAX_EQUITY_UNDO_STEPS = 5;
 const MAX_LIQUIDITY_UNDO_STEPS = 5;
@@ -3354,6 +3965,7 @@ function buildInitialData() {
   base.options.mobileView = false;
   base.dividends.visibleColumns = [...DEFAULT_DIVIDENDS_VISIBLE_COLS];
   base.dividends.mobileView = false;
+  base.changeLog = [];
   applyLocalOfficialQuotesToEquities(base);
   return base;
 }
@@ -3397,8 +4009,10 @@ function loadPersistedData() {
         ...fresh.dividends,
         ...(parsed.dividends || {}),
         visibleColumns: parsed.dividends?.visibleColumns?.length ? parsed.dividends.visibleColumns : fresh.dividends.visibleColumns
-      }
+      },
+      changeLog: Array.isArray(parsed.changeLog) ? [...parsed.changeLog] : []
     };
+    ensureRetroactiveChangeLog(merged);
     applyLocalOfficialQuotesToEquities(merged);
     return merged;
   } catch {
@@ -3503,18 +4117,34 @@ function createStore() {
     updateData(mutator, shouldPersist = true, options = {}) {
       mutator(data);
       const isUserMutation = shouldPersist && !options.silentSync;
-      if (isUserMutation) stampUserChange();
+      if (isUserMutation) {
+        stampUserChange();
+        if (options.audit && options.audit.action) {
+          appendChangeLogEntry(data, {
+            category: options.audit.category || 'General',
+            action: options.audit.action,
+            detail: options.audit.detail || '',
+            source: options.audit.source || 'Usuario'
+          });
+        }
+      }
       if (shouldPersist) persist();
       notify();
       if (isUserMutation) notifyUserChange();
     },
-    mutateEquitiesWithUndo(label, mutator) {
+    mutateEquitiesWithUndo(label, mutator, detail = '') {
       const snapshot = deepClone(data.equities);
       const hist = Array.isArray(data.equitiesConfig.undoHistory) ? [...data.equitiesConfig.undoHistory] : [];
       hist.push({ ts: Date.now(), label, snapshot });
       data.equitiesConfig.undoHistory = hist.slice(-MAX_EQUITY_UNDO_STEPS);
       mutator(data);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Acciones',
+        action: label,
+        detail,
+        source: 'Edición usuario'
+      });
       persist();
       notify();
       notifyUserChange();
@@ -3526,6 +4156,12 @@ function createStore() {
       data.equitiesConfig.undoHistory = hist;
       data.equities = deepClone(entry.snapshot);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Acciones',
+        action: `Deshacer: ${entry.label}`,
+        detail: 'Revertido el último cambio en Acciones',
+        source: 'Deshacer'
+      });
       persist();
       ui.toast = {
         type: 'info',
@@ -3536,13 +4172,19 @@ function createStore() {
       notifyUserChange();
       return entry;
     },
-    mutateLiquidityWithUndo(label, mutator) {
+    mutateLiquidityWithUndo(label, mutator, detail = '') {
       const snapshot = deepClone(data.liquidity);
       const hist = Array.isArray(data.liquidityConfig?.undoHistory) ? [...data.liquidityConfig.undoHistory] : [];
       hist.push({ ts: Date.now(), label, snapshot });
       data.liquidityConfig = { undoHistory: hist.slice(-MAX_LIQUIDITY_UNDO_STEPS) };
       mutator(data);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Liquidez',
+        action: label,
+        detail,
+        source: 'Edición usuario'
+      });
       persist();
       notify();
       notifyUserChange();
@@ -3554,6 +4196,12 @@ function createStore() {
       data.liquidityConfig = { undoHistory: hist };
       data.liquidity = deepClone(entry.snapshot);
       stampUserChange();
+      appendChangeLogEntry(data, {
+        category: 'Liquidez',
+        action: `Deshacer: ${entry.label}`,
+        detail: 'Revertido el último cambio en Liquidez',
+        source: 'Deshacer'
+      });
       persist();
       ui.toast = {
         type: 'info',
@@ -3593,13 +4241,22 @@ function createStore() {
         },
         liquidityConfig: {
           undoHistory: []
-        }
+        },
+        changeLog: Array.isArray(jsonObj.changeLog) ? [...jsonObj.changeLog] : []
       };
       if (options.fromDrive) {
         data.meta.hasUserChanges = true;
         data.meta.updatedAt = jsonObj?.meta?.updatedAt || new Date().toISOString();
+        ensureRetroactiveChangeLog(data);
       } else {
         stampUserChange();
+        ensureRetroactiveChangeLog(data);
+        appendChangeLogEntry(data, {
+          category: 'Copia de seguridad',
+          action: 'Importación JSON completo',
+          detail: `${data.equities?.length || 0} acciones · ${data.liquidity?.length || 0} cuentas de efectivo`,
+          source: 'Importación JSON'
+        });
       }
       applyLocalOfficialQuotesToEquities(data);
       persist();
@@ -5235,7 +5892,7 @@ function renderDashboardView(data, ui) {
             .join('')}
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <label for="dash-global-kpi-period" class="text-xs font-medium" style="color:var(--ag-text-secondary)">
             Período cálculo KPIs:
           </label>
@@ -5244,6 +5901,17 @@ function renderDashboardView(data, ui) {
             <option value="YTD" ${globalPeriodVal === 'YTD' ? 'selected' : ''}>YTD (Año en curso)</option>
             ${availableYears.map((yr) => `<option value="${yr}" ${globalPeriodVal === yr ? 'selected' : ''}>Año ${yr}</option>`).join('')}
           </select>
+          <button
+            type="button"
+            id="btn-export-change-track"
+            class="ag-btn py-1 px-2.5 text-xs"
+            data-action="export-change-track-xlsx"
+            title="Descargar Excel (.xlsx) con dos hojas: Historial de Cambios de Cartera y Evolución de la App desde su subida inicial"
+            style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
+          >
+            <span>📥</span>
+            <span>Track cambios (.xlsx)</span>
+          </button>
         </div>
       </div>
 
@@ -7631,7 +8299,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.14.4';
+const APP_BUILD_VERSION = '2026.12.15.1';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -8388,6 +9056,13 @@ function initPatrimonioApp(mountNode) {
         d.options.lastUploadAt = todayIso;
         d.options.columns = parsed.columns;
         d.options.rows = parsed.rows;
+      }, true, {
+        audit: {
+          category: 'Opciones',
+          action: `Carga Excel Opciones (${file.name})`,
+          detail: `${parsed.stats.total} oper. procesadas (${parsed.stats.newCount} nuevas)`,
+          source: 'Plantilla XLSX'
+        }
       });
       store.updateUi((u) => {
         u.optionsFilter.syncNotice = `${parsed.stats.total} operaciones procesadas desde "${parsed.sheetName}" (${parsed.stats.existingCount} ya registradas, ${parsed.stats.newCount} nuevas).`;
@@ -8409,6 +9084,13 @@ function initPatrimonioApp(mountNode) {
         d.dividends.lastUploadAt = todayIso;
         d.dividends.columns = parsed.columns;
         d.dividends.rows = parsed.rows;
+      }, true, {
+        audit: {
+          category: 'Dividendos',
+          action: `Carga Excel Dividendos (${file.name})`,
+          detail: `${parsed.stats.total} registros (${parsed.stats.newCount} nuevos)`,
+          source: 'Plantilla XLSX'
+        }
       });
       store.updateUi((u) => {
         u.dividendsFilter.syncNotice = `${parsed.stats.total} registros sincronizados desde "${parsed.sheetName}" (${parsed.stats.existingCount} ya registrados, ${parsed.stats.newCount} nuevos).`;
@@ -8582,6 +9264,14 @@ function initPatrimonioApp(mountNode) {
       return;
     }
 
+    if (action === 'export-change-track-xlsx') {
+      const sheets = buildChangeTrackWorkbookSheets(store.getData(), loadGdriveConfig());
+      const todayIso = new Date().toISOString().slice(0, 10);
+      downloadXlsxFile(`finance_manager_track_cambios_${todayIso}.xlsx`, sheets);
+      store.showToast('Excel (.xlsx) con el track de cambios descargado.');
+      return;
+    }
+
     if (action === 'force-app-update') {
       store.updateUi((u) => { u.openDropdown = null; });
       if (typeof window === 'undefined') return;
@@ -8734,9 +9424,13 @@ function initPatrimonioApp(mountNode) {
         store.updateUi((u) => { u.modal = null; });
         return;
       }
-      store.mutateEquitiesWithUndo(`Eliminación de ${pos.ticker}`, (d) => {
-        d.equities = d.equities.filter((p) => p.id !== id);
-      });
+      store.mutateEquitiesWithUndo(
+        `Eliminación de ${pos.ticker}`,
+        (d) => {
+          d.equities = d.equities.filter((p) => p.id !== id);
+        },
+        `${formatNumberEU(pos.shares, 2)} acc. · Compra ${formatCurrencyEU(pos.avgPrice, pos.currency)} · ${pos.broker || '—'}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: `${pos.ticker} eliminada de la cartera (puedes usar ↶ Deshacer).` };
@@ -8815,8 +9509,16 @@ function initPatrimonioApp(mountNode) {
 
     if (action === 'delete-btc-tx') {
       const id = actionEl.getAttribute('data-id');
+      const tx = store.getData().bitcoin.transactions.find((t) => t.id === id);
       store.updateData((d) => {
         d.bitcoin.transactions = d.bitcoin.transactions.filter((t) => t.id !== id);
+      }, true, {
+        audit: {
+          category: 'Bitcoin',
+          action: 'Eliminación de operación BTC',
+          detail: tx ? `${tx.type} ${tx.amountBtc} BTC @ ${formatCurrencyEU(tx.unitPrice, tx.currency)}` : '',
+          source: 'Edición usuario'
+        }
       });
       store.showToast('Operación de Bitcoin eliminada.');
       return;
@@ -8898,9 +9600,13 @@ function initPatrimonioApp(mountNode) {
         store.updateUi((u) => { u.modal = null; });
         return;
       }
-      store.mutateLiquidityWithUndo(`Eliminación de ${acc.broker}`, (d) => {
-        d.liquidity = d.liquidity.filter((a) => a.id !== id);
-      });
+      store.mutateLiquidityWithUndo(
+        `Eliminación de ${acc.broker}`,
+        (d) => {
+          d.liquidity = d.liquidity.filter((a) => a.id !== id);
+        },
+        `${acc.accountName || 'Cuenta'} · ${formatCurrencyEU(acc.balance, acc.currency)}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: `${acc.broker} (${acc.accountName}) eliminada (puedes usar ↶ Deshacer).` };
@@ -9329,27 +10035,31 @@ function initPatrimonioApp(mountNode) {
       const quoteSource = resolved?.source || 'Pendiente feed oficial (ref. compra)';
       const quoteStatus = resolved && resolved.price > 0 ? 'OFFICIAL' : 'PENDING';
 
-      store.mutateEquitiesWithUndo(`Alta de ${ticker}`, (d) => {
-        d.equities.push({
-          id: `eq-${Date.now()}`,
-          ticker,
-          name,
-          sector,
-          shares,
-          avgPrice,
-          currentPrice: officialPrice,
-          prevCloseDate,
-          quoteExchange: resolved?.exchange || '',
-          quoteSource,
-          quoteStatus,
-          currency,
-          broker,
-          purchaseDate,
-          pre2027,
-          realizedPnlLocal: 0,
-          lots: [{ date: purchaseDate, pre2027, shares, price: avgPrice, currency, broker }]
-        });
-      });
+      store.mutateEquitiesWithUndo(
+        `Alta de ${ticker}`,
+        (d) => {
+          d.equities.push({
+            id: `eq-${Date.now()}`,
+            ticker,
+            name,
+            sector,
+            shares,
+            avgPrice,
+            currentPrice: officialPrice,
+            prevCloseDate,
+            quoteExchange: resolved?.exchange || '',
+            quoteSource,
+            quoteStatus,
+            currency,
+            broker,
+            purchaseDate,
+            pre2027,
+            realizedPnlLocal: 0,
+            lots: [{ date: purchaseDate, pre2027, shares, price: avgPrice, currency, broker }]
+          });
+        },
+        `${formatNumberEU(shares, 2)} acc. · Compra ${formatCurrencyEU(avgPrice, currency)} · ${broker}`
+      );
 
       store.updateUi((u) => {
         u.modal = null;
@@ -9377,6 +10087,7 @@ function initPatrimonioApp(mountNode) {
       const label = subMode === 'ADD_LOT'
         ? `Compra adicional en ${existingPos.ticker}`
         : `Edición de ${existingPos.ticker}`;
+      let auditDetail = '';
 
       store.mutateEquitiesWithUndo(label, (d) => {
         const pos = d.equities.find((p) => p.id === id);
@@ -9398,7 +10109,9 @@ function initPatrimonioApp(mountNode) {
           pos.purchaseDate = purchaseDate;
           if (!Array.isArray(pos.lots)) pos.lots = [];
           pos.lots.push({ date: purchaseDate, pre2027, shares: addShares, price: lotPrice, currency: lotCur, broker: lotBroker });
+          auditDetail = `+${formatNumberEU(addShares, 2)} acc. a ${formatCurrencyEU(lotPrice, lotCur)} · Total: ${formatNumberEU(totalShares, 2)} acc.`;
         } else {
+          const prevShares = pos.shares;
           pos.name = String(fd.get('name') || pos.name).trim();
           pos.sector = String(fd.get('sector') || pos.sector).trim();
           pos.shares = Math.max(0, parseNumberFlexible(fd.get('shares')));
@@ -9408,9 +10121,17 @@ function initPatrimonioApp(mountNode) {
           pos.pre2027 = pre2027;
           pos.purchaseDate = purchaseDate;
           pos.lots = [{ date: purchaseDate, pre2027, shares: pos.shares, price: pos.avgPrice, currency: pos.currency, broker: pos.broker }];
+          auditDetail = `Acciones: ${formatNumberEU(prevShares, 2)} → ${formatNumberEU(pos.shares, 2)} · Compra: ${formatCurrencyEU(pos.avgPrice, pos.currency)} · ${pos.broker}`;
         }
         applyLocalOfficialQuotesToEquities(d);
-      });
+      }, '');
+
+      // Enriquecer detalle de última entrada recién registrada
+      const lastEntry = store.getData().changeLog?.[0];
+      if (lastEntry && auditDetail) {
+        lastEntry.detail = auditDetail;
+        store.updateData(() => {}, true, { silentSync: true });
+      }
 
       store.updateUi((u) => {
         u.modal = null;
@@ -9424,6 +10145,13 @@ function initPatrimonioApp(mountNode) {
       const apiKey = String(fd.get('apiKey') || '').trim();
       store.updateData((d) => {
         d.equitiesConfig.quotesConfig = { provider, apiKey };
+      }, true, {
+        audit: {
+          category: 'Configuración',
+          action: 'Actualización de proveedor de cotizaciones',
+          detail: `Proveedor: ${provider}`,
+          source: 'Configuración Feed'
+        }
       });
       store.updateUi((u) => { u.modal = null; });
       syncOfficialQuotes(false);
@@ -9438,13 +10166,18 @@ function initPatrimonioApp(mountNode) {
 
       const acc = store.getData().liquidity.find((a) => a.id === id);
       if (!acc) return;
-      store.mutateLiquidityWithUndo(`Ajuste saldo ${acc.broker}`, (d) => {
-        const item = d.liquidity.find((a) => a.id === id);
-        if (item) {
-          item.balance = Math.max(0, numVal);
-          item.lastUpdated = new Date().toISOString().slice(0, 10);
-        }
-      });
+      const prevBal = acc.balance;
+      store.mutateLiquidityWithUndo(
+        `Ajuste saldo ${acc.broker}`,
+        (d) => {
+          const item = d.liquidity.find((a) => a.id === id);
+          if (item) {
+            item.balance = Math.max(0, numVal);
+            item.lastUpdated = new Date().toISOString().slice(0, 10);
+          }
+        },
+        `${acc.accountName || 'Cuenta'}: ${formatCurrencyEU(prevBal, acc.currency)} → ${formatCurrencyEU(Math.max(0, numVal), acc.currency)}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: 'Saldo actualizado en tiempo real.' };
@@ -9484,6 +10217,13 @@ function initPatrimonioApp(mountNode) {
         } else {
           d.bitcoin.transactions.push(txObj);
         }
+      }, true, {
+        audit: {
+          category: 'Bitcoin',
+          action: id ? `Edición operación BTC (${type})` : `Nueva operación BTC (${type})`,
+          detail: `${formatNumberEU(amountBtc, 6)} BTC @ ${formatCurrencyEU(unitPrice, currency)} · ${custody}`,
+          source: 'Edición usuario'
+        }
       });
       store.updateUi((u) => {
         u.modal = null;
@@ -9502,24 +10242,28 @@ function initPatrimonioApp(mountNode) {
       const lastUpdated = String(fd.get('lastUpdated') || new Date().toISOString().slice(0, 10));
       const notes = String(fd.get('notes') || '').trim();
 
-      store.mutateLiquidityWithUndo(id ? `Edición ${broker}` : `Alta ${broker}`, (d) => {
-        const accObj = {
-          id: id || `cash-${Date.now()}`,
-          broker,
-          accountName,
-          currency,
-          balance,
-          apy,
-          lastUpdated,
-          notes
-        };
-        if (id) {
-          const idx = d.liquidity.findIndex((a) => a.id === id);
-          if (idx >= 0) d.liquidity[idx] = accObj;
-        } else {
-          d.liquidity.push(accObj);
-        }
-      });
+      store.mutateLiquidityWithUndo(
+        id ? `Edición ${broker}` : `Alta ${broker}`,
+        (d) => {
+          const accObj = {
+            id: id || `cash-${Date.now()}`,
+            broker,
+            accountName,
+            currency,
+            balance,
+            apy,
+            lastUpdated,
+            notes
+          };
+          if (id) {
+            const idx = d.liquidity.findIndex((a) => a.id === id);
+            if (idx >= 0) d.liquidity[idx] = accObj;
+          } else {
+            d.liquidity.push(accObj);
+          }
+        },
+        `${accountName || 'Cuenta'} · ${formatCurrencyEU(balance, currency)}`
+      );
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: 'Cuenta de liquidez guardada (puedes usar ↶ Deshacer).' };
@@ -9554,6 +10298,13 @@ function initPatrimonioApp(mountNode) {
         else {
           d.performanceSeries.push(pt);
           d.performanceSeries.sort((a, b) => a.date.localeCompare(b.date));
+        }
+      }, true, {
+        audit: {
+          category: 'Resumen Global',
+          action: `Corte Base 100 (${formatDateEU(date)})`,
+          detail: `Cartera: ${formatNumberEU(pt.portfolio, 2)} · Acciones: ${formatNumberEU(pt.equities, 2)}`,
+          source: 'Edición usuario'
         }
       });
       store.updateUi((u) => {
