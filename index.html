@@ -961,6 +961,89 @@ function normalizeQuoteTicker(rawTicker) {
   return String(rawTicker || '').toUpperCase().trim();
 }
 
+const EUROPEAN_SUFFIX_TO_TV = {
+  '.PA': { tvPrefix: 'EURONEXT', exchange: 'Euronext Paris', currency: 'EUR' },
+  '.AS': { tvPrefix: 'EURONEXT', exchange: 'Euronext Amsterdam', currency: 'EUR' },
+  '.BR': { tvPrefix: 'EURONEXT', exchange: 'Euronext Brussels', currency: 'EUR' },
+  '.LS': { tvPrefix: 'EURONEXT', exchange: 'Euronext Lisbon', currency: 'EUR' },
+  '.MI': { tvPrefix: 'MIL', exchange: 'Borsa Italiana', currency: 'EUR' },
+  '.MC': { tvPrefix: 'BME', exchange: 'Bolsa de Madrid', currency: 'EUR' },
+  '.DE': { tvPrefix: 'XETR', exchange: 'Xetra', currency: 'EUR' },
+  '.F': { tvPrefix: 'FWB', exchange: 'Frankfurt', currency: 'EUR' },
+  '.SW': { tvPrefix: 'SIX', exchange: 'SIX Swiss', currency: 'CHF' },
+  '.L': { tvPrefix: 'LSE', exchange: 'London Stock Exchange', currency: 'GBP' }
+};
+
+const EUROPEAN_BARE_ALIASES = new Set(['MC', 'LVMH', 'RMS', 'HERMES', 'PLX']);
+
+const BARE_TO_EUROPEAN_CANONICAL = {
+  'MC': 'MC.PA',
+  'LVMH': 'MC.PA',
+  'RMS': 'RMS.PA',
+  'HERMES': 'RMS.PA',
+  'PLX': 'PLX.PA'
+};
+function isEuropeanEquityTicker(ticker, expectedCurrency = null) {
+  const tk = normalizeQuoteTicker(ticker);
+  if (!tk) return false;
+  if (Object.keys(EUROPEAN_SUFFIX_TO_TV).some((sfx) => tk.endsWith(sfx))) return true;
+  if (EUROPEAN_BARE_ALIASES.has(tk)) return true;
+  const expCur = expectedCurrency ? String(expectedCurrency).toUpperCase().trim() : '';
+  if (expCur === 'EUR' || expCur === 'CHF' || expCur === 'GBP') return true;
+  return false;
+}
+
+function getTvSymbolCandidates(ticker, expectedCurrency = null) {
+  const tk = normalizeQuoteTicker(ticker);
+  if (!tk) return [];
+
+  for (const [sfx, meta] of Object.entries(EUROPEAN_SUFFIX_TO_TV)) {
+    if (tk.endsWith(sfx)) {
+      const base = tk.slice(0, -sfx.length);
+      return [{ tvSymbol: `${meta.tvPrefix}:${base}`, exchange: meta.exchange, expectedCurrency: expectedCurrency || meta.currency }];
+    }
+  }
+
+  const mappedCanon = BARE_TO_EUROPEAN_CANONICAL[tk];
+  if (mappedCanon) {
+    return getTvSymbolCandidates(mappedCanon, expectedCurrency || 'EUR');
+  }
+
+  if (tk === 'ASML' && String(expectedCurrency || '').toUpperCase() === 'EUR') {
+    return [{ tvSymbol: 'EURONEXT:ASML', exchange: 'Euronext Amsterdam', expectedCurrency: 'EUR' }];
+  }
+
+  // Ticker europeo sin sufijo explícito (ej. RACE en EUR): probar principales plazas europeas en orden
+  return [
+    { tvSymbol: `EURONEXT:${tk}`, exchange: 'Euronext', expectedCurrency: expectedCurrency || 'EUR' },
+    { tvSymbol: `MIL:${tk}`, exchange: 'Borsa Italiana', expectedCurrency: expectedCurrency || 'EUR' },
+    { tvSymbol: `BME:${tk}`, exchange: 'Bolsa de Madrid', expectedCurrency: expectedCurrency || 'EUR' },
+    { tvSymbol: `XETR:${tk}`, exchange: 'Xetra', expectedCurrency: expectedCurrency || 'EUR' }
+  ];
+}
+
+function formatNyDateFromUnix(sec) {
+  if (!sec) return new Date().toISOString().slice(0, 10);
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(sec * 1000));
+  } catch {
+    return new Date(sec * 1000).toISOString().slice(0, 10);
+  }
+}
+
+function getLatestEuSessionDateIso(now = new Date()) {
+  try {
+    const cet = getMadridCetClock(now);
+    const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Madrid', weekday: 'short' }).format(now);
+    const d = new Date(`${cet.dateIso}T12:00:00Z`);
+    if (wd === 'Sat') d.setUTCDate(d.getUTCDate() - 1);
+    else if (wd === 'Sun') d.setUTCDate(d.getUTCDate() - 2);
+    return d.toISOString().slice(0, 10);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
 function toTwelveDataSymbol(ticker) {
   const tk = normalizeQuoteTicker(ticker);
   if (tk.endsWith('.PA')) return `${tk.slice(0, -3)}:XPAR`;
@@ -982,6 +1065,8 @@ function resolveLocalOfficialPrevClose(ticker, data = null, expectedCurrency = n
 
   const expCur = expectedCurrency ? String(expectedCurrency).toUpperCase().trim() : null;
   const matchesCur = (q) => !expCur || !q?.currency || String(q.currency).toUpperCase() === expCur;
+  const isEu = isEuropeanEquityTicker(tk, expCur);
+  const isPoisonedFinnhubOnEu = (q) => isEu && /finnhub/i.test(String(q?.source || ''));
 
   const customCache = data?.equitiesConfig?.officialQuotes || {};
   const candidates = [tk];
@@ -991,7 +1076,9 @@ function resolveLocalOfficialPrevClose(ticker, data = null, expectedCurrency = n
 
   for (const cand of candidates) {
     const cached = customCache[cand];
-    if (cached?.price > 0 && matchesCur(cached)) return { ...cached, ticker: tk };
+    if (cached?.price > 0 && matchesCur(cached) && !isPoisonedFinnhubOnEu(cached)) {
+      return { ...cached, ticker: tk };
+    }
   }
 
   for (const cand of candidates) {
@@ -1001,7 +1088,7 @@ function resolveLocalOfficialPrevClose(ticker, data = null, expectedCurrency = n
 
   // Respaldo: buscar precio subyacente en hojas cargadas de Opciones o Dividendos
   const optMatch = (data?.options?.rows || []).find((r) => normalizeQuoteTicker(r.C) === tk && Number(r.Q) > 0);
-  if (optMatch && (!expCur || expCur === 'USD')) {
+  if (optMatch && !isEu && (!expCur || expCur === 'USD')) {
     return {
       price: Number(optMatch.Q),
       currency: 'USD',
@@ -1015,13 +1102,135 @@ function resolveLocalOfficialPrevClose(ticker, data = null, expectedCurrency = n
 }
 
 /**
- * Consulta la API en vivo configurada (Twelve Data / Finnhub) para obtener el cierre oficial del día anterior.
+ * Consulta cotizaciones europeas (Euronext, Borsa Italiana, BME, Xetra, LSE, SIX) vía TradingView Global Scanner (CORS sin clave).
  */
-async function fetchOfficialPrevCloseLive(ticker, quotesConfig = {}) {
+async function fetchEuropeanQuotesTradingViewBatch(positions = []) {
+  if (!Array.isArray(positions) || !positions.length) return {};
+
+  const symbolMap = new Map(); // tvSymbol -> Array<{ posKey, expectedCurrency, exchange }>
+  const allSymbols = [];
+
+  positions.forEach((pos) => {
+    const tk = normalizeQuoteTicker(pos.ticker);
+    if (!tk) return;
+    const cands = getTvSymbolCandidates(tk, pos.currency);
+    cands.forEach((cand) => {
+      if (!symbolMap.has(cand.tvSymbol)) {
+        symbolMap.set(cand.tvSymbol, []);
+        allSymbols.push(cand.tvSymbol);
+      }
+      symbolMap.get(cand.tvSymbol).push({
+        posKey: tk,
+        posCurrency: pos.currency ? String(pos.currency).toUpperCase() : cand.expectedCurrency,
+        exchangeHint: cand.exchange
+      });
+    });
+  });
+
+  if (!allSymbols.length) return {};
+
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+
+  try {
+    const res = await fetch('https://scanner.tradingview.com/global/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({
+        symbols: { tickers: allSymbols },
+        columns: ['name', 'close', 'change', 'change_abs', 'currency', 'exchange', 'description']
+      }),
+      ...(ctrl ? { signal: ctrl.signal } : {})
+    });
+    if (!res.ok) throw new Error(`TradingView Europa HTTP ${res.status}`);
+    const json = await res.json();
+    const rows = Array.isArray(json?.data) ? json.data : [];
+
+    const byTvSymbol = new Map();
+    rows.forEach((row) => {
+      if (!row?.s || !Array.isArray(row.d)) return;
+      const [, closeRaw, , , curRaw, exchRaw] = row.d;
+      const rawPrice = Number(closeRaw);
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+      byTvSymbol.set(row.s, {
+        price: rawPrice,
+        currency: String(curRaw || '').toUpperCase(),
+        exchange: String(exchRaw || '')
+      });
+    });
+
+    const out = {};
+    const euDate = getLatestEuSessionDateIso();
+
+    positions.forEach((pos) => {
+      const tk = normalizeQuoteTicker(pos.ticker);
+      if (!tk || out[tk]) return;
+      const cands = getTvSymbolCandidates(tk, pos.currency);
+      for (const cand of cands) {
+        const hit = byTvSymbol.get(cand.tvSymbol);
+        if (!hit) continue;
+        let finalPrice = hit.price;
+        let finalCur = hit.currency || cand.expectedCurrency || 'EUR';
+        // LSE cotiza a menudo en peniques (GBX)
+        if (finalCur === 'GBX' && String(pos.currency || '').toUpperCase() === 'GBP') {
+          finalPrice = hit.price / 100;
+          finalCur = 'GBP';
+        }
+        const posCur = pos.currency ? String(pos.currency).toUpperCase() : '';
+        if (posCur && finalCur && posCur !== finalCur) continue;
+
+        const tvExch = cand.exchange || hit.exchange || 'Mercado Europeo';
+        out[tk] = {
+          price: Number(finalPrice.toFixed(4)),
+          currency: finalCur,
+          date: euDate,
+          exchange: tvExch,
+          source: `TradingView (${tvExch})`
+        };
+        break;
+      }
+    });
+
+    return out;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Consulta la API en vivo configurada (Modelo Híbrido Finnhub EE. UU. + TradingView Europa / Twelve Data).
+ */
+async function fetchOfficialPrevCloseLive(ticker, quotesConfig = {}, expectedCurrency = null) {
   const tk = normalizeQuoteTicker(ticker);
   const provider = quotesConfig.provider || 'BUILTIN';
   const apiKey = String(quotesConfig.apiKey || '').trim();
-  if (!tk || !apiKey || provider === 'BUILTIN') return null;
+  if (!tk || provider === 'BUILTIN') return null;
+
+  if (provider === 'FINNHUB' || provider === 'HYBRID_FINNHUB_TV') {
+    // Excluir valores europeos de Finnhub automáticamente para evitar colisiones (ej. PLX->Protalix, MC->Moelis)
+    if (isEuropeanEquityTicker(tk, expectedCurrency)) {
+      const euMap = await fetchEuropeanQuotesTradingViewBatch([{ ticker: tk, currency: expectedCurrency }]);
+      return euMap[tk] || null;
+    }
+
+    if (!apiKey) return null;
+    const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(tk)}&token=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Finnhub HTTP ${res.status}`);
+    const json = await res.json();
+    const lastOrClose = Number(json.c) > 0 ? Number(json.c) : Number(json.pc);
+    if (!Number.isFinite(lastOrClose) || lastOrClose <= 0) throw new Error(`Finnhub sin cotización para ${tk}`);
+    const dt = json.t ? formatNyDateFromUnix(json.t) : new Date().toISOString().slice(0, 10);
+    return {
+      price: lastOrClose,
+      currency: 'USD',
+      date: dt,
+      exchange: 'EE. UU. (NYSE/NASDAQ)',
+      source: 'Finnhub EE. UU.'
+    };
+  }
+
+  if (!apiKey) return null;
 
   if (provider === 'TWELVEDATA') {
     const sym = encodeURIComponent(toTwelveDataSymbol(tk));
@@ -1030,7 +1239,6 @@ async function fetchOfficialPrevCloseLive(ticker, quotesConfig = {}) {
     if (!res.ok) throw new Error(`Twelve Data HTTP ${res.status}`);
     const json = await res.json();
     if (json.status === 'error' || !json.close) {
-      // Intentar endpoint /quote (previous_close) si /eod no devuelve cierre
       const resQ = await fetch(`https://api.twelvedata.com/quote?symbol=${sym}&apikey=${encodeURIComponent(apiKey)}`);
       const jsonQ = await resQ.json();
       const prevClose = Number(jsonQ.previous_close || jsonQ.close);
@@ -1054,30 +1262,34 @@ async function fetchOfficialPrevCloseLive(ticker, quotesConfig = {}) {
     };
   }
 
-  if (provider === 'FINNHUB') {
-    const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(tk)}&token=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Finnhub HTTP ${res.status}`);
-    const json = await res.json();
-    const pc = Number(json.pc);
-    if (!Number.isFinite(pc) || pc <= 0) throw new Error(`Finnhub sin cierre previo para ${tk}`);
-    const dt = json.t ? new Date(json.t * 1000 - 86400000).toISOString().slice(0, 10) : new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    return {
-      price: pc,
-      date: dt,
-      exchange: 'Mercado Oficial',
-      source: 'Finnhub (Previous Close)'
-    };
-  }
-
   return null;
 }
 
 /**
- * Sincroniza los precios de cierre del día anterior sobre las posiciones existentes sin crear pasos Undo.
+ * Purga cotizaciones erróneas de Finnhub que pudieran haber quedado cacheadas previamente en valores europeos.
+ */
+function purgePoisonedEuropeanFinnhubQuotes(data) {
+  const quotes = data?.equitiesConfig?.officialQuotes;
+  if (!quotes || typeof quotes !== 'object') return;
+  const euTickers = new Set(
+    (data.equities || [])
+      .filter((p) => isEuropeanEquityTicker(p.ticker, p.currency))
+      .map((p) => normalizeQuoteTicker(p.ticker))
+  );
+  Object.keys(quotes).forEach((k) => {
+    const entry = quotes[k];
+    if (entry && /finnhub/i.test(String(entry.source || '')) && (isEuropeanEquityTicker(k) || euTickers.has(normalizeQuoteTicker(k)))) {
+      delete quotes[k];
+    }
+  });
+}
+
+/**
+ * Sincroniza los precios oficiales disponibles localmente sobre las posiciones existentes sin crear pasos Undo.
  */
 function applyLocalOfficialQuotesToEquities(data) {
   if (!data || !Array.isArray(data.equities)) return { updated: 0, pending: 0 };
+  purgePoisonedEuropeanFinnhubQuotes(data);
   let updated = 0;
   let pending = 0;
 
@@ -1090,7 +1302,9 @@ function applyLocalOfficialQuotesToEquities(data) {
       pos.quoteSource = q.source || 'Cierre oficial día anterior';
       pos.quoteStatus = 'OFFICIAL';
       updated += 1;
-    } else if (!pos.prevCloseDate) {
+    } else if (!pos.prevCloseDate || (isEuropeanEquityTicker(pos.ticker, pos.currency) && /finnhub/i.test(String(pos.quoteSource || '')))) {
+      pos.prevCloseDate = null;
+      pos.quoteSource = 'Pendiente fuente europea';
       pos.quoteStatus = pos.currentPrice > 0 ? 'FALLBACK_COST' : 'PENDING';
       if (pos.quoteStatus !== 'OFFICIAL') pending += 1;
     }
@@ -3031,9 +3245,17 @@ const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 const APP_RELEASE_HISTORY = [
   {
-    version: '2026.12.15.1',
-    dateCet: '15/12/2026 16:00 CET',
+    version: '2026.12.15.2',
+    dateCet: '15/12/2026 22:25 CET',
     commit: 'pendiente',
+    area: 'Acciones · Modelo Híbrido Cotizaciones',
+    summary: 'Modelo híbrido: Finnhub solo para EE. UU. y exclusión automática de valores europeos (TradingView Europa)',
+    details: 'Los valores europeos (.PA, .AS, .MI, .MC, .DE, divisas EUR y tickers como MC, PLX, RMS) se excluyen automáticamente de Finnhub para evitar colisiones (Protalix/Moelis) y se actualizan vía TradingView Europa (Euronext, Borsa Italiana, BME, Xetra), manteniendo Finnhub en vivo para acciones de EE. UU.'
+  },
+  {
+    version: '2026.12.15.1',
+    dateCet: '15/12/2026 16:03 CET',
+    commit: 'd21adcd',
     area: 'Resumen Global · Auditoría Excel',
     summary: 'Botón "Track cambios (.xlsx)" en Resumen Global + registro automático de cambios',
     details: 'Exportación a Excel (.xlsx) en dos hojas: historial completo de cambios de la cartera (registrando altas, ediciones, eliminaciones, deshacer, Excel, Bitcoin, liquidez y sincronizaciones) y evolución retroactiva de la aplicación desde su publicación inicial.'
@@ -5086,19 +5308,23 @@ function renderModalHtml(data, ui) {
             ${closeBtn}
           </div>
           <p class="text-xs m-0 mb-3" style="color:var(--ag-text-secondary)">
-            El precio actual de cada acción no es editable manualmente: se sincroniza automáticamente con la cotización oficial al cierre del día anterior.
+            El precio actual de cada acción no es editable manualmente: se sincroniza automáticamente con la cotización oficial de su mercado correspondiente.
           </p>
           <form id="form-quotes-config" class="space-y-3">
             <div>
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Proveedor de cotizaciones oficiales</label>
               <select name="provider" class="ag-select w-full">
+                <option value="HYBRID_FINNHUB_TV" ${qCfg.provider === 'HYBRID_FINNHUB_TV' ? 'selected' : ''}>Modelo Híbrido: Finnhub (EE. UU.) + TradingView (Europa)</option>
+                <option value="FINNHUB" ${qCfg.provider === 'FINNHUB' ? 'selected' : ''}>Finnhub EE. UU. + Europa protegida (TradingView)</option>
+                <option value="TWELVEDATA" ${qCfg.provider === 'TWELVEDATA' ? 'selected' : ''}>Twelve Data API (EE. UU. y Europa EOD)</option>
                 <option value="BUILTIN" ${qCfg.provider === 'BUILTIN' ? 'selected' : ''}>Catálogo Oficial Integrado (Sin clave API)</option>
-                <option value="TWELVEDATA" ${qCfg.provider === 'TWELVEDATA' ? 'selected' : ''}>Twelve Data API (EE. UU. y Europa EOD en vivo)</option>
-                <option value="FINNHUB" ${qCfg.provider === 'FINNHUB' ? 'selected' : ''}>Finnhub API (Cierre previo oficial)</option>
               </select>
             </div>
+            <div class="p-2.5 rounded-lg text-[11px] leading-relaxed" style="background:var(--ag-primary-soft);border:1px solid var(--ag-primary);color:var(--ag-text-secondary)">
+              <strong>Protección automática EE. UU. vs Europa:</strong> En el modo Híbrido / Finnhub, solo las acciones de <strong>EE. UU.</strong> consultan Finnhub. Los valores europeos (<code>.PA</code>, <code>.AS</code>, <code>.MI</code>, <code>.MC</code>, <code>.DE</code>, divisas <code>EUR</code> y tickers como <code>MC</code>, <code>PLX</code>, <code>RMS</code>) se <strong>excluyen de Finnhub</strong> para evitar colisiones (ej. Protalix/Moelis) y se revisan en <strong>Euronext / Borsa Italiana / TradingView</strong> sin clave adicional.
+            </div>
             <div>
-              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Clave API (solo necesaria para Twelve Data / Finnhub)</label>
+              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Clave API (Finnhub para EE. UU. o Twelve Data)</label>
               <input name="apiKey" type="text" class="ag-input w-full" value="${escapeAttr(qCfg.apiKey || '')}" placeholder="Pega tu clave gratuita de API si usas feed en vivo"/>
             </div>
             <div class="p-3 rounded-lg space-y-2" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
@@ -6523,8 +6749,8 @@ function renderEquitiesView(data, ui) {
 
   const providerLabel = cfg.quotesConfig?.provider === 'TWELVEDATA'
     ? 'Twelve Data'
-    : cfg.quotesConfig?.provider === 'FINNHUB'
-    ? 'Finnhub'
+    : (cfg.quotesConfig?.provider === 'FINNHUB' || cfg.quotesConfig?.provider === 'HYBRID_FINNHUB_TV')
+    ? 'Híbrido EE.UU.+EU'
     : 'Catálogo Oficial';
 
   return `
@@ -8299,7 +8525,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.15.1';
+const APP_BUILD_VERSION = '2026.12.15.2';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -8658,8 +8884,11 @@ function initPatrimonioApp(mountNode) {
   async function syncOfficialQuotes(silent = false) {
     const data = store.getData();
     const qCfg = data.equitiesConfig?.quotesConfig || { provider: 'BUILTIN', apiKey: '' };
+    const provider = qCfg.provider || 'BUILTIN';
+    const hasKey = Boolean(String(qCfg.apiKey || '').trim());
+    const isHybrid = provider === 'FINNHUB' || provider === 'HYBRID_FINNHUB_TV';
 
-    if (qCfg.provider === 'BUILTIN' || !String(qCfg.apiKey || '').trim()) {
+    if (provider === 'BUILTIN' || (provider === 'TWELVEDATA' && !hasKey)) {
       store.updateData((d) => {
         applyLocalOfficialQuotesToEquities(d);
       }, true, { silentSync: true });
@@ -8672,18 +8901,52 @@ function initPatrimonioApp(mountNode) {
     store.updateUi((u) => { u.eqQuoteSyncing = true; });
     try {
       const equities = store.getData().equities || [];
-      let liveCount = 0;
+      let usCount = 0;
+      let euCount = 0;
       const fetchedQuotes = {};
 
-      for (const pos of equities) {
-        try {
-          const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg);
-          if (live && live.price > 0) {
-            fetchedQuotes[pos.ticker.toUpperCase()] = live;
-            liveCount += 1;
+      if (isHybrid) {
+        const euPositions = equities.filter((p) => isEuropeanEquityTicker(p.ticker, p.currency));
+        const usPositions = equities.filter((p) => !isEuropeanEquityTicker(p.ticker, p.currency));
+
+        if (euPositions.length > 0) {
+          try {
+            const euQuotes = await fetchEuropeanQuotesTradingViewBatch(euPositions);
+            Object.entries(euQuotes).forEach(([tk, q]) => {
+              if (q && q.price > 0) {
+                fetchedQuotes[tk] = q;
+                euCount += 1;
+              }
+            });
+          } catch {
+            // Respaldo al catálogo europeo local si falla TradingView
           }
-        } catch {
-          // Respaldo al catálogo local para tickers individuales sin respuesta
+        }
+
+        if (hasKey) {
+          for (const pos of usPositions) {
+            try {
+              const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg, pos.currency);
+              if (live && live.price > 0) {
+                fetchedQuotes[pos.ticker.toUpperCase()] = live;
+                usCount += 1;
+              }
+            } catch {
+              // Respaldo al catálogo local para tickers EE. UU. sin respuesta
+            }
+          }
+        }
+      } else {
+        for (const pos of equities) {
+          try {
+            const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg, pos.currency);
+            if (live && live.price > 0) {
+              fetchedQuotes[pos.ticker.toUpperCase()] = live;
+              usCount += 1;
+            }
+          } catch {
+            // Respaldo al catálogo local para tickers individuales sin respuesta
+          }
         }
       }
 
@@ -8697,11 +8960,16 @@ function initPatrimonioApp(mountNode) {
 
       store.updateUi((u) => { u.eqQuoteSyncing = false; });
       if (!silent) {
-        store.showToast(
-          liveCount > 0
-            ? `Cierres oficiales sincronizados (${liveCount} en vivo).`
-            : 'Sin respuesta en vivo; aplicado catálogo oficial local.'
-        );
+        const total = usCount + euCount;
+        if (isHybrid && total > 0) {
+          store.showToast(`Modelo híbrido: ${usCount} EE. UU. (Finnhub) + ${euCount} Europa (TradingView).`);
+        } else {
+          store.showToast(
+            total > 0
+              ? `Cierres oficiales sincronizados (${total} en vivo).`
+              : 'Sin respuesta en vivo; aplicado catálogo oficial local.'
+          );
+        }
       }
     } catch {
       store.updateUi((u) => { u.eqQuoteSyncing = false; });
@@ -8709,12 +8977,18 @@ function initPatrimonioApp(mountNode) {
     }
   }
 
-  async function syncSingleTickerLiveIfConfigured(ticker) {
+  async function syncSingleTickerLiveIfConfigured(ticker, expectedCurrency = null) {
     const data = store.getData();
     const qCfg = data.equitiesConfig?.quotesConfig;
-    if (!qCfg || qCfg.provider === 'BUILTIN' || !String(qCfg.apiKey || '').trim()) return;
+    const provider = qCfg?.provider || 'BUILTIN';
+    const hasKey = Boolean(String(qCfg?.apiKey || '').trim());
+    if (!qCfg || provider === 'BUILTIN') return;
+    if (provider === 'TWELVEDATA' && !hasKey) return;
+    if ((provider === 'FINNHUB' || provider === 'HYBRID_FINNHUB_TV') && !isEuropeanEquityTicker(ticker, expectedCurrency) && !hasKey) {
+      return;
+    }
     try {
-      const live = await fetchOfficialPrevCloseLive(ticker, qCfg);
+      const live = await fetchOfficialPrevCloseLive(ticker, qCfg, expectedCurrency);
       if (live && live.price > 0) {
         store.updateData((d) => {
           d.equitiesConfig.officialQuotes = {
@@ -10072,7 +10346,7 @@ function initPatrimonioApp(mountNode) {
       });
 
       // Intentar sincronización en vivo si hay API configurada
-      syncSingleTickerLiveIfConfigured(ticker);
+      syncSingleTickerLiveIfConfigured(ticker, currency);
       return;
     }
 
@@ -10342,6 +10616,10 @@ function initPatrimonioApp(mountNode) {
       syncBitcoinHourlySpot();
       scheduleHourlyBtcSync();
       syncWithGoogleDriveIfSessionActive();
+      const startupQCfg = store.getData().equitiesConfig?.quotesConfig;
+      if (startupQCfg?.provider && startupQCfg.provider !== 'BUILTIN') {
+        syncOfficialQuotes(true);
+      }
     }
 
     document.addEventListener('visibilitychange', () => {

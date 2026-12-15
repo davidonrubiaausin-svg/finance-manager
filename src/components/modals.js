@@ -253,19 +253,23 @@ export function renderModalHtml(data, ui) {
             ${closeBtn}
           </div>
           <p class="text-xs m-0 mb-3" style="color:var(--ag-text-secondary)">
-            El precio actual de cada acción no es editable manualmente: se sincroniza automáticamente con la cotización oficial al cierre del día anterior.
+            El precio actual de cada acción no es editable manualmente: se sincroniza automáticamente con la cotización oficial de su mercado correspondiente.
           </p>
           <form id="form-quotes-config" class="space-y-3">
             <div>
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Proveedor de cotizaciones oficiales</label>
               <select name="provider" class="ag-select w-full">
+                <option value="HYBRID_FINNHUB_TV" ${qCfg.provider === 'HYBRID_FINNHUB_TV' ? 'selected' : ''}>Modelo Híbrido: Finnhub (EE. UU.) + TradingView (Europa)</option>
+                <option value="FINNHUB" ${qCfg.provider === 'FINNHUB' ? 'selected' : ''}>Finnhub EE. UU. + Europa protegida (TradingView)</option>
+                <option value="TWELVEDATA" ${qCfg.provider === 'TWELVEDATA' ? 'selected' : ''}>Twelve Data API (EE. UU. y Europa EOD)</option>
                 <option value="BUILTIN" ${qCfg.provider === 'BUILTIN' ? 'selected' : ''}>Catálogo Oficial Integrado (Sin clave API)</option>
-                <option value="TWELVEDATA" ${qCfg.provider === 'TWELVEDATA' ? 'selected' : ''}>Twelve Data API (EE. UU. y Europa EOD en vivo)</option>
-                <option value="FINNHUB" ${qCfg.provider === 'FINNHUB' ? 'selected' : ''}>Finnhub API (Cierre previo oficial)</option>
               </select>
             </div>
+            <div class="p-2.5 rounded-lg text-[11px] leading-relaxed" style="background:var(--ag-primary-soft);border:1px solid var(--ag-primary);color:var(--ag-text-secondary)">
+              <strong>Protección automática EE. UU. vs Europa:</strong> En el modo Híbrido / Finnhub, solo las acciones de <strong>EE. UU.</strong> consultan Finnhub. Los valores europeos (<code>.PA</code>, <code>.AS</code>, <code>.MI</code>, <code>.MC</code>, <code>.DE</code>, divisas <code>EUR</code> y tickers como <code>MC</code>, <code>PLX</code>, <code>RMS</code>) se <strong>excluyen de Finnhub</strong> para evitar colisiones (ej. Protalix/Moelis) y se revisan en <strong>Euronext / Borsa Italiana / TradingView</strong> sin clave adicional.
+            </div>
             <div>
-              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Clave API (solo necesaria para Twelve Data / Finnhub)</label>
+              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Clave API (Finnhub para EE. UU. o Twelve Data)</label>
               <input name="apiKey" type="text" class="ag-input w-full" value="${escapeAttr(qCfg.apiKey || '')}" placeholder="Pega tu clave gratuita de API si usas feed en vivo"/>
             </div>
             <div class="p-3 rounded-lg space-y-2" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">

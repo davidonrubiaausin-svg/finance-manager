@@ -356,8 +356,8 @@ export function renderEquitiesView(data, ui) {
 
   const providerLabel = cfg.quotesConfig?.provider === 'TWELVEDATA'
     ? 'Twelve Data'
-    : cfg.quotesConfig?.provider === 'FINNHUB'
-    ? 'Finnhub'
+    : (cfg.quotesConfig?.provider === 'FINNHUB' || cfg.quotesConfig?.provider === 'HYBRID_FINNHUB_TV')
+    ? 'Híbrido EE.UU.+EU'
     : 'Catálogo Oficial';
 
   return `

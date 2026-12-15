@@ -7,9 +7,17 @@ export const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 export const APP_RELEASE_HISTORY = [
   {
-    version: '2026.12.15.1',
-    dateCet: '15/12/2026 16:00 CET',
+    version: '2026.12.15.2',
+    dateCet: '15/12/2026 22:25 CET',
     commit: 'pendiente',
+    area: 'Acciones · Modelo Híbrido Cotizaciones',
+    summary: 'Modelo híbrido: Finnhub solo para EE. UU. y exclusión automática de valores europeos (TradingView Europa)',
+    details: 'Los valores europeos (.PA, .AS, .MI, .MC, .DE, divisas EUR y tickers como MC, PLX, RMS) se excluyen automáticamente de Finnhub para evitar colisiones (Protalix/Moelis) y se actualizan vía TradingView Europa (Euronext, Borsa Italiana, BME, Xetra), manteniendo Finnhub en vivo para acciones de EE. UU.'
+  },
+  {
+    version: '2026.12.15.1',
+    dateCet: '15/12/2026 16:03 CET',
+    commit: 'd21adcd',
     area: 'Resumen Global · Auditoría Excel',
     summary: 'Botón "Track cambios (.xlsx)" en Resumen Global + registro automático de cambios',
     details: 'Exportación a Excel (.xlsx) en dos hojas: historial completo de cambios de la cartera (registrando altas, ediciones, eliminaciones, deshacer, Excel, Bitcoin, liquidez y sincronizaciones) y evolución retroactiva de la aplicación desde su publicación inicial.'

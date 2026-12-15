@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.15.1';
+const APP_BUILD_VERSION = '2026.12.15.2';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -16,6 +16,8 @@ import {
 } from './core/formatters.js';
 import {
   resolveLocalOfficialPrevClose,
+  isEuropeanEquityTicker,
+  fetchEuropeanQuotesTradingViewBatch,
   fetchOfficialPrevCloseLive,
   applyLocalOfficialQuotesToEquities,
   getMadridCetClock,
@@ -416,8 +418,11 @@ export function initPatrimonioApp(mountNode) {
   async function syncOfficialQuotes(silent = false) {
     const data = store.getData();
     const qCfg = data.equitiesConfig?.quotesConfig || { provider: 'BUILTIN', apiKey: '' };
+    const provider = qCfg.provider || 'BUILTIN';
+    const hasKey = Boolean(String(qCfg.apiKey || '').trim());
+    const isHybrid = provider === 'FINNHUB' || provider === 'HYBRID_FINNHUB_TV';
 
-    if (qCfg.provider === 'BUILTIN' || !String(qCfg.apiKey || '').trim()) {
+    if (provider === 'BUILTIN' || (provider === 'TWELVEDATA' && !hasKey)) {
       store.updateData((d) => {
         applyLocalOfficialQuotesToEquities(d);
       }, true, { silentSync: true });
@@ -430,18 +435,52 @@ export function initPatrimonioApp(mountNode) {
     store.updateUi((u) => { u.eqQuoteSyncing = true; });
     try {
       const equities = store.getData().equities || [];
-      let liveCount = 0;
+      let usCount = 0;
+      let euCount = 0;
       const fetchedQuotes = {};
 
-      for (const pos of equities) {
-        try {
-          const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg);
-          if (live && live.price > 0) {
-            fetchedQuotes[pos.ticker.toUpperCase()] = live;
-            liveCount += 1;
+      if (isHybrid) {
+        const euPositions = equities.filter((p) => isEuropeanEquityTicker(p.ticker, p.currency));
+        const usPositions = equities.filter((p) => !isEuropeanEquityTicker(p.ticker, p.currency));
+
+        if (euPositions.length > 0) {
+          try {
+            const euQuotes = await fetchEuropeanQuotesTradingViewBatch(euPositions);
+            Object.entries(euQuotes).forEach(([tk, q]) => {
+              if (q && q.price > 0) {
+                fetchedQuotes[tk] = q;
+                euCount += 1;
+              }
+            });
+          } catch {
+            // Respaldo al catálogo europeo local si falla TradingView
           }
-        } catch {
-          // Respaldo al catálogo local para tickers individuales sin respuesta
+        }
+
+        if (hasKey) {
+          for (const pos of usPositions) {
+            try {
+              const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg, pos.currency);
+              if (live && live.price > 0) {
+                fetchedQuotes[pos.ticker.toUpperCase()] = live;
+                usCount += 1;
+              }
+            } catch {
+              // Respaldo al catálogo local para tickers EE. UU. sin respuesta
+            }
+          }
+        }
+      } else {
+        for (const pos of equities) {
+          try {
+            const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg, pos.currency);
+            if (live && live.price > 0) {
+              fetchedQuotes[pos.ticker.toUpperCase()] = live;
+              usCount += 1;
+            }
+          } catch {
+            // Respaldo al catálogo local para tickers individuales sin respuesta
+          }
         }
       }
 
@@ -455,11 +494,16 @@ export function initPatrimonioApp(mountNode) {
 
       store.updateUi((u) => { u.eqQuoteSyncing = false; });
       if (!silent) {
-        store.showToast(
-          liveCount > 0
-            ? `Cierres oficiales sincronizados (${liveCount} en vivo).`
-            : 'Sin respuesta en vivo; aplicado catálogo oficial local.'
-        );
+        const total = usCount + euCount;
+        if (isHybrid && total > 0) {
+          store.showToast(`Modelo híbrido: ${usCount} EE. UU. (Finnhub) + ${euCount} Europa (TradingView).`);
+        } else {
+          store.showToast(
+            total > 0
+              ? `Cierres oficiales sincronizados (${total} en vivo).`
+              : 'Sin respuesta en vivo; aplicado catálogo oficial local.'
+          );
+        }
       }
     } catch {
       store.updateUi((u) => { u.eqQuoteSyncing = false; });
@@ -467,12 +511,18 @@ export function initPatrimonioApp(mountNode) {
     }
   }
 
-  async function syncSingleTickerLiveIfConfigured(ticker) {
+  async function syncSingleTickerLiveIfConfigured(ticker, expectedCurrency = null) {
     const data = store.getData();
     const qCfg = data.equitiesConfig?.quotesConfig;
-    if (!qCfg || qCfg.provider === 'BUILTIN' || !String(qCfg.apiKey || '').trim()) return;
+    const provider = qCfg?.provider || 'BUILTIN';
+    const hasKey = Boolean(String(qCfg?.apiKey || '').trim());
+    if (!qCfg || provider === 'BUILTIN') return;
+    if (provider === 'TWELVEDATA' && !hasKey) return;
+    if ((provider === 'FINNHUB' || provider === 'HYBRID_FINNHUB_TV') && !isEuropeanEquityTicker(ticker, expectedCurrency) && !hasKey) {
+      return;
+    }
     try {
-      const live = await fetchOfficialPrevCloseLive(ticker, qCfg);
+      const live = await fetchOfficialPrevCloseLive(ticker, qCfg, expectedCurrency);
       if (live && live.price > 0) {
         store.updateData((d) => {
           d.equitiesConfig.officialQuotes = {
@@ -1830,7 +1880,7 @@ export function initPatrimonioApp(mountNode) {
       });
 
       // Intentar sincronización en vivo si hay API configurada
-      syncSingleTickerLiveIfConfigured(ticker);
+      syncSingleTickerLiveIfConfigured(ticker, currency);
       return;
     }
 
@@ -2100,6 +2150,10 @@ export function initPatrimonioApp(mountNode) {
       syncBitcoinHourlySpot();
       scheduleHourlyBtcSync();
       syncWithGoogleDriveIfSessionActive();
+      const startupQCfg = store.getData().equitiesConfig?.quotesConfig;
+      if (startupQCfg?.provider && startupQCfg.provider !== 'BUILTIN') {
+        syncOfficialQuotes(true);
+      }
     }
 
     document.addEventListener('visibilitychange', () => {
