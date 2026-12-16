@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.15.2';
+const APP_BUILD_VERSION = '2026.12.16.1';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -56,7 +56,7 @@ import { renderDashboardView, mountDashboardCharts } from './views/dashboard.js'
 import { renderEquitiesView, mountEquitiesCharts } from './views/equities.js';
 import { renderBitcoinView } from './views/bitcoin.js';
 import { renderLiquidityView } from './views/liquidity.js';
-import { renderOptionsView } from './views/options.js';
+import { renderOptionsView, mountOptionsCharts } from './views/options.js';
 import { renderDividendsView } from './views/dividends.js';
 import { renderModalHtml } from './components/modals.js';
 
@@ -345,6 +345,8 @@ export function initPatrimonioApp(mountNode) {
       mountDashboardCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'equities') {
       mountEquitiesCharts(mountNode, data, ui);
+    } else if (ui.activeTab === 'options') {
+      mountOptionsCharts(mountNode, data, ui);
     }
 
     // Configurar zonas Drag & Drop de Excel si existen
@@ -1444,6 +1446,30 @@ export function initPatrimonioApp(mountNode) {
     }
 
     // Opciones
+    if (action === 'set-opt-risk-granularity') {
+      const gran = actionEl.getAttribute('data-granularity') || 'WEEKLY';
+      store.updateUi((u) => {
+        u.optRiskChart = { ...(u.optRiskChart || {}), granularity: gran };
+      });
+      return;
+    }
+
+    if (action === 'set-opt-risk-mode') {
+      const mode = actionEl.getAttribute('data-mode') || 'TOTAL';
+      store.updateUi((u) => {
+        u.optRiskChart = { ...(u.optRiskChart || {}), riskMode: mode };
+      });
+      return;
+    }
+
+    if (action === 'toggle-opt-risk-peak') {
+      store.updateUi((u) => {
+        const curCfg = u.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+        u.optRiskChart = { ...curCfg, showPeak: !curCfg.showPeak };
+      });
+      return;
+    }
+
     if (action === 'sort-opt-column') {
       const colKey = actionEl.getAttribute('data-col');
       const numericCols = new Set(['I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AL', 'AM', 'AN', 'AP', 'AQ', 'AR', 'AS']);
@@ -2135,6 +2161,7 @@ export function initPatrimonioApp(mountNode) {
       const ui = store.getUi();
       if (ui.activeTab === 'dashboard') mountDashboardCharts(mountNode, data, ui);
       else if (ui.activeTab === 'equities') mountEquitiesCharts(mountNode, data, ui);
+      else if (ui.activeTab === 'options') mountOptionsCharts(mountNode, data, ui);
       if (ui.openDropdown) adjustOpenDropdownPosition();
     });
   });

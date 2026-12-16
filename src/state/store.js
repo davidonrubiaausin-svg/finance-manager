@@ -194,6 +194,11 @@ export function createStore() {
       expandedMobileRow: null,
       syncNotice: null
     },
+    optRiskChart: {
+      granularity: 'WEEKLY', // 'WEEKLY' | 'DAILY' | 'MONTHLY'
+      riskMode: 'TOTAL', // 'TOTAL' (Col Z) | 'EXCL_CC' (Col AA)
+      showPeak: true
+    },
     dividendsFilter: {
       month: 'ALL',
       ticker: 'ALL',

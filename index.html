@@ -2472,6 +2472,328 @@ function computeNetIncomeMetrics(state, rangeOrYear = 'YTD', anchorOverride = nu
   };
 }
 
+function isoDateToUtcDayNum(iso) {
+  if (!iso || typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const [y, m, d] = iso.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+function utcDayNumToIsoDate(dayNum) {
+  const dt = new Date(dayNum * 86400000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getIsoWeekLabel(isoDate) {
+  const dayNum = isoDateToUtcDayNum(isoDate);
+  if (dayNum === null) return isoDate;
+  const d = new Date(dayNum * 86400000);
+  const dayOfWeek = d.getUTCDay() || 7; // 1=Mon..7=Sun
+  d.setUTCDate(d.getUTCDate() + 4 - dayOfWeek);
+  const yearStart = Date.UTC(d.getUTCFullYear(), 0, 1);
+  const weekNo = Math.ceil(((d.getTime() - yearStart) / 86400000 + 1) / 7);
+  return `S${String(weekNo).padStart(2, '0')} ${d.getUTCFullYear()}`;
+}
+
+/**
+ * Calcula la serie histórica de Capital en Riesgo en Opciones (% sobre Patrimonio Neto Total e importe)
+ * desde la primera operación registrada en el Excel "Tracker Options" hasta hoy.
+ * Soporta granularidad:
+ * - 'WEEKLY': media semanal ponderada por días + pico máximo diario de cada semana (recomendada)
+ * - 'DAILY': exposición diaria exacta día a día
+ * - 'MONTHLY': media mensual ponderada por días + pico máximo diario del mes
+ * Soporta métrica:
+ * - 'TOTAL': Columna Z (Capital at risk total)
+ * - 'EXCL_CC': Columna AA (Capital at risk excl. Covered Calls)
+ */
+function computeOptionsRiskExposureSeries(
+  state,
+  { granularity = 'WEEKLY', riskMode = 'TOTAL', refDateIso = null } = {}
+) {
+  const usdToEur = Number(state?.meta?.usdToEur) || 0.92421;
+  const displayCurrency = state?.meta?.displayCurrency || 'EUR';
+  const optCurrency = (state?.options?.currency || 'USD').toUpperCase();
+  const rows = state?.options?.rows || [];
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const todayNum = isoDateToUtcDayNum(todayIso);
+
+  const gp = computeGlobalPortfolio(state);
+  const netWorthEur = Math.max(0, Number(gp?.netWorthEur) || 0);
+  const netWorthDisplay = convertCurrency(netWorthEur, 'EUR', displayCurrency, usdToEur);
+
+  // Construir intervalos exactos de actividad [startNum, endNum] por operación
+  const intervals = [];
+  let minStartNum = Infinity;
+
+  rows.forEach((r) => {
+    const openIso = typeof r.B === 'string' ? r.B.trim().slice(0, 10) : '';
+    const startNum = isoDateToUtcDayNum(openIso);
+    if (startNum === null || startNum > todayNum) return;
+
+    const status = getOptionNormalizedStatus(r);
+    const expIso = typeof r.H === 'string' ? r.H.trim().slice(0, 10) : '';
+    const closeIso = typeof r.U === 'string' ? r.U.trim().slice(0, 10) : '';
+
+    let rawEndIso = todayIso;
+    if (status === 'Open') {
+      rawEndIso = expIso && expIso < todayIso ? expIso : todayIso;
+    } else {
+      rawEndIso = closeIso || expIso || openIso;
+    }
+    let endNum = isoDateToUtcDayNum(rawEndIso);
+    if (endNum === null) endNum = startNum;
+    if (endNum > todayNum) endNum = todayNum;
+    if (endNum < startNum) endNum = startNum;
+
+    const qty = Math.abs(Number(r.L) || 0);
+    const strike = Math.abs(Number(r.K) || 0);
+    const multip = Number(r.R) || 100;
+    const prem = Number(r.I) || 0;
+    const sideLower = String(r.G || 'Sell').toLowerCase();
+    const stratLower = String(r.E || '').toLowerCase();
+
+    let totalRiskOrig = Number(r.Z);
+    if (!Number.isFinite(totalRiskOrig) || totalRiskOrig < 0) {
+      totalRiskOrig = strike > 0 && qty > 0
+        ? Math.max(0, strike * multip * qty - (sideLower === 'sell' ? prem * multip * qty : 0))
+        : 0;
+    }
+
+    let exclCcOrig;
+    if (r.AA !== null && r.AA !== undefined && r.AA !== '' && Number.isFinite(Number(r.AA))) {
+      exclCcOrig = Math.max(0, Number(r.AA));
+    } else if (stratLower.includes('covered call') || stratLower === 'cc') {
+      exclCcOrig = 0;
+    } else {
+      exclCcOrig = totalRiskOrig;
+    }
+
+    const totalRiskEur = convertCurrency(totalRiskOrig, optCurrency, 'EUR', usdToEur);
+    const exclCcEur = convertCurrency(exclCcOrig, optCurrency, 'EUR', usdToEur);
+
+    if (startNum < minStartNum) minStartNum = startNum;
+    intervals.push({
+      startNum,
+      endNum,
+      ticker: String(r.C || '—').trim(),
+      strategy: String(r.E || '').trim(),
+      status,
+      totalRiskEur,
+      exclCcEur
+    });
+  });
+
+  if (!intervals.length || !Number.isFinite(minStartNum)) {
+    return {
+      granularity,
+      riskMode,
+      firstDate: null,
+      endDate: todayIso,
+      totalDays: 0,
+      netWorthEur,
+      netWorthDisplay,
+      displayCurrency,
+      points: [],
+      summary: {
+        avgRiskDisplay: 0,
+        avgPct: 0,
+        maxPeakDisplay: 0,
+        maxPeakPct: 0,
+        maxPeakDate: null,
+        currentDisplay: 0,
+        currentPct: 0,
+        currentOpenCount: 0,
+        daysWithExposurePct: 0
+      }
+    };
+  }
+
+  // Barrido diario exacto desde la primera operación hasta hoy
+  const dailyRecords = [];
+  let sumSelectedEur = 0;
+  let maxPeakEur = 0;
+  let maxPeakDate = utcDayNumToIsoDate(minStartNum);
+  let daysWithExposure = 0;
+
+  for (let dNum = minStartNum; dNum <= todayNum; dNum++) {
+    let dayTotalEur = 0;
+    let dayExclCcEur = 0;
+    let activeCount = 0;
+    const activeTickersSet = new Set();
+
+    for (let i = 0; i < intervals.length; i++) {
+      const iv = intervals[i];
+      if (dNum >= iv.startNum && dNum <= iv.endNum) {
+        dayTotalEur += iv.totalRiskEur;
+        dayExclCcEur += iv.exclCcEur;
+        const activeVal = riskMode === 'EXCL_CC' ? iv.exclCcEur : iv.totalRiskEur;
+        if (activeVal > 0) {
+          activeCount += 1;
+          activeTickersSet.add(iv.ticker);
+        }
+      }
+    }
+
+    const selectedEur = riskMode === 'EXCL_CC' ? dayExclCcEur : dayTotalEur;
+    const pct = netWorthEur > 0 ? (selectedEur / netWorthEur) * 100 : 0;
+    const dateIso = utcDayNumToIsoDate(dNum);
+
+    sumSelectedEur += selectedEur;
+    if (selectedEur > 0) daysWithExposure += 1;
+    if (selectedEur >= maxPeakEur && (selectedEur > maxPeakEur || dNum === minStartNum)) {
+      maxPeakEur = selectedEur;
+      maxPeakDate = dateIso;
+    }
+
+    dailyRecords.push({
+      dayNum: dNum,
+      date: dateIso,
+      selectedEur,
+      totalRiskEur: dayTotalEur,
+      exclCcEur: dayExclCcEur,
+      pct,
+      activeCount,
+      tickers: Array.from(activeTickersSet)
+    });
+  }
+
+  const totalDays = dailyRecords.length;
+  const globalAvgEur = totalDays > 0 ? sumSelectedEur / totalDays : 0;
+  const lastDay = dailyRecords[dailyRecords.length - 1];
+
+  // Agrupación según granularidad elegida
+  const points = [];
+  if (granularity === 'DAILY') {
+    dailyRecords.forEach((dr) => {
+      const avgDisplay = convertCurrency(dr.selectedEur, 'EUR', displayCurrency, usdToEur);
+      points.push({
+        key: dr.date,
+        date: dr.date,
+        startDate: dr.date,
+        endDate: dr.date,
+        label: dr.date,
+        daysCount: 1,
+        avgEur: dr.selectedEur,
+        avgDisplay,
+        avgPct: dr.pct,
+        peakEur: dr.selectedEur,
+        peakDisplay: avgDisplay,
+        peakPct: dr.pct,
+        peakDate: dr.date,
+        avgTotalDisplay: convertCurrency(dr.totalRiskEur, 'EUR', displayCurrency, usdToEur),
+        avgExclCcDisplay: convertCurrency(dr.exclCcEur, 'EUR', displayCurrency, usdToEur),
+        avgOpenCount: dr.activeCount,
+        maxOpenCount: dr.activeCount,
+        tickers: dr.tickers
+      });
+    });
+  } else {
+    const buckets = new Map();
+    dailyRecords.forEach((dr) => {
+      let bucketKey;
+      let bucketLabel;
+      if (granularity === 'MONTHLY') {
+        bucketKey = dr.date.slice(0, 7);
+        bucketLabel = bucketKey;
+      } else {
+        // Semana ISO empezando en lunes (1970-01-01 fue jueves -> offset +3)
+        const dowMon0 = (((dr.dayNum + 3) % 7) + 7) % 7;
+        const monDayNum = dr.dayNum - dowMon0;
+        const monIso = utcDayNumToIsoDate(monDayNum);
+        bucketKey = monIso;
+        bucketLabel = getIsoWeekLabel(monIso);
+      }
+
+      if (!buckets.has(bucketKey)) {
+        buckets.set(bucketKey, {
+          key: bucketKey,
+          label: bucketLabel,
+          startDate: dr.date,
+          endDate: dr.date,
+          daysCount: 0,
+          sumSelectedEur: 0,
+          sumTotalEur: 0,
+          sumExclCcEur: 0,
+          sumPct: 0,
+          sumOpenCount: 0,
+          maxOpenCount: 0,
+          peakEur: -1,
+          peakPct: 0,
+          peakDate: dr.date,
+          tickersSet: new Set()
+        });
+      }
+      const b = buckets.get(bucketKey);
+      b.endDate = dr.date;
+      b.daysCount += 1;
+      b.sumSelectedEur += dr.selectedEur;
+      b.sumTotalEur += dr.totalRiskEur;
+      b.sumExclCcEur += dr.exclCcEur;
+      b.sumPct += dr.pct;
+      b.sumOpenCount += dr.activeCount;
+      if (dr.activeCount > b.maxOpenCount) b.maxOpenCount = dr.activeCount;
+      if (dr.selectedEur > b.peakEur) {
+        b.peakEur = dr.selectedEur;
+        b.peakPct = dr.pct;
+        b.peakDate = dr.date;
+      }
+      dr.tickers.forEach((t) => b.tickersSet.add(t));
+    });
+
+    Array.from(buckets.values()).forEach((b) => {
+      const avgEur = b.daysCount > 0 ? b.sumSelectedEur / b.daysCount : 0;
+      const avgTotalEur = b.daysCount > 0 ? b.sumTotalEur / b.daysCount : 0;
+      const avgExclCcEur = b.daysCount > 0 ? b.sumExclCcEur / b.daysCount : 0;
+      const peakEur = Math.max(0, b.peakEur);
+      points.push({
+        key: b.key,
+        date: b.startDate,
+        startDate: b.startDate,
+        endDate: b.endDate,
+        label: b.label,
+        daysCount: b.daysCount,
+        avgEur,
+        avgDisplay: convertCurrency(avgEur, 'EUR', displayCurrency, usdToEur),
+        avgPct: b.daysCount > 0 ? b.sumPct / b.daysCount : 0,
+        peakEur,
+        peakDisplay: convertCurrency(peakEur, 'EUR', displayCurrency, usdToEur),
+        peakPct: b.peakPct,
+        peakDate: b.peakDate,
+        avgTotalDisplay: convertCurrency(avgTotalEur, 'EUR', displayCurrency, usdToEur),
+        avgExclCcDisplay: convertCurrency(avgExclCcEur, 'EUR', displayCurrency, usdToEur),
+        avgOpenCount: b.daysCount > 0 ? b.sumOpenCount / b.daysCount : 0,
+        maxOpenCount: b.maxOpenCount,
+        tickers: Array.from(b.tickersSet).sort()
+      });
+    });
+  }
+
+  return {
+    granularity,
+    riskMode,
+    firstDate: utcDayNumToIsoDate(minStartNum),
+    endDate: todayIso,
+    totalDays,
+    netWorthEur,
+    netWorthDisplay,
+    displayCurrency,
+    points,
+    summary: {
+      avgRiskDisplay: convertCurrency(globalAvgEur, 'EUR', displayCurrency, usdToEur),
+      avgPct: netWorthEur > 0 ? (globalAvgEur / netWorthEur) * 100 : 0,
+      maxPeakDisplay: convertCurrency(maxPeakEur, 'EUR', displayCurrency, usdToEur),
+      maxPeakPct: netWorthEur > 0 ? (maxPeakEur / netWorthEur) * 100 : 0,
+      maxPeakDate,
+      currentDisplay: convertCurrency(lastDay?.selectedEur || 0, 'EUR', displayCurrency, usdToEur),
+      currentPct: lastDay?.pct || 0,
+      currentOpenCount: lastDay?.activeCount || 0,
+      daysWithExposurePct: totalDays > 0 ? (daysWithExposure / totalDays) * 100 : 0
+    }
+  };
+}
+
 /* === src/core/xlsxParser.js === */
 // Lector nativo de plantillas Excel (.xlsx) sin dependencias externas (compatible con CSP estricto y navegador/Node)
 // Usa lectura del Directorio Central ZIP + DecompressionStream('deflate-raw') + parseo OpenXML
@@ -3245,9 +3567,17 @@ const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.16.1',
+    dateCet: '16/12/2026 10:55 CET',
+    commit: 'pendiente',
+    area: 'Opciones · Gráfica Capital en Riesgo',
+    summary: 'Nueva gráfica histórica de Capital en Riesgo (% sobre cartera) desde la 1ª operación de Option Tracker',
+    details: 'Barrido diario exacto desde la primera Open date (Col. B) hasta hoy con vista Semanal ponderada por días (por defecto) + línea de pico máximo semanal, selector Diaria / Mensual, cambio Total (Col. Z) vs Excl. Covered Calls (Col. AA), media histórica y tooltip interactivo con subyacentes activos.'
+  },
+  {
     version: '2026.12.15.2',
     dateCet: '15/12/2026 22:25 CET',
-    commit: 'pendiente',
+    commit: '497ee5f',
     area: 'Acciones · Modelo Híbrido Cotizaciones',
     summary: 'Modelo híbrido: Finnhub solo para EE. UU. y exclusión automática de valores europeos (TradingView Europa)',
     details: 'Los valores europeos (.PA, .AS, .MI, .MC, .DE, divisas EUR y tickers como MC, PLX, RMS) se excluyen automáticamente de Finnhub para evitar colisiones (Protalix/Moelis) y se actualizan vía TradingView Europa (Euronext, Borsa Italiana, BME, Xetra), manteniendo Finnhub en vivo para acciones de EE. UU.'
@@ -4282,6 +4612,11 @@ function createStore() {
       expandedMobileRow: null,
       syncNotice: null
     },
+    optRiskChart: {
+      granularity: 'WEEKLY', // 'WEEKLY' | 'DAILY' | 'MONTHLY'
+      riskMode: 'TOTAL', // 'TOTAL' (Col Z) | 'EXCL_CC' (Col AA)
+      showPeak: true
+    },
     dividendsFilter: {
       month: 'ALL',
       ticker: 'ALL',
@@ -5061,6 +5396,215 @@ function renderUnifiedDistributionHtml(items = [], totalNetWorthDisplay = 0, dis
       </div>
     </div>
   `;
+}
+
+/**
+ * 5) Gráfico de Evolución de Capital en Riesgo en Opciones (% sobre Patrimonio Neto Total)
+ * Muestra media ponderada por días (Semanal / Mensual) o serie Diaria exacta + línea opcional de pico máximo.
+ */
+function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, rootShell) {
+  if (!container) return;
+  const points = riskSeries?.points || [];
+  const summary = riskSeries?.summary || {};
+  const cur = riskSeries?.displayCurrency || 'EUR';
+  const gran = riskSeries?.granularity || 'WEEKLY';
+  const isAggregated = gran !== 'DAILY';
+  const renderPeak = Boolean(showPeak && isAggregated);
+
+  if (!points.length) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Sube tu plantilla Excel "Tracker Options" con operaciones fechadas para visualizar la evolución del capital en riesgo.</div>`;
+    return;
+  }
+
+  const width = Math.max(300, container.clientWidth || 760);
+  const height = 270;
+  const padL = 52;
+  const padR = 16;
+  const padT = 16;
+  const padB = 30;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  let maxPct = 10;
+  points.forEach((pt) => {
+    const v = renderPeak ? Math.max(pt.avgPct, pt.peakPct) : pt.avgPct;
+    if (v > maxPct) maxPct = v;
+  });
+  // Redondeo limpio hacia arriba del techo Y
+  const stepY = maxPct <= 25 ? 5 : maxPct <= 60 ? 10 : maxPct <= 120 ? 20 : 25;
+  const yMax = Math.max(stepY, Math.ceil((maxPct * 1.12) / stepY) * stepY);
+  const yMin = 0;
+
+  const xOf = (idx) => padL + (points.length <= 1 ? plotW / 2 : (idx / (points.length - 1)) * plotW);
+  const yOf = (val) => padT + plotH - ((Math.max(yMin, val) - yMin) / Math.max(0.01, yMax - yMin)) * plotH;
+
+  const yTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = (yMax * i) / 4;
+    yTicks.push({ v, y: yOf(v) });
+  }
+
+  const xTickCount = Math.min(points.length, width < 480 ? 4 : 6);
+  const xTicks = [];
+  const usedIdx = new Set();
+  for (let i = 0; i < xTickCount; i++) {
+    const idx = xTickCount <= 1 ? 0 : Math.round((i * (points.length - 1)) / (xTickCount - 1));
+    if (usedIdx.has(idx)) continue;
+    usedIdx.add(idx);
+    const pt = points[idx];
+    const lbl = gran === 'MONTHLY'
+      ? formatMonthLabelEU(pt.key)
+      : formatDateEU(pt.startDate);
+    xTicks.push({ idx, x: xOf(idx), label: lbl });
+  }
+
+  const avgPath = points
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(pt.avgPct).toFixed(1)}`)
+    .join(' ');
+  const avgArea = points.length > 1
+    ? `${avgPath} L${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+    : '';
+  const peakPath = renderPeak
+    ? points.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(pt.peakPct).toFixed(1)}`).join(' ')
+    : '';
+
+  const meanPct = Number(summary.avgPct) || 0;
+  const meanY = yOf(meanPct);
+  const meanLineSvg =
+    meanPct > 0 && meanY >= padT && meanY <= padT + plotH
+      ? `
+        <line x1="${padL}" y1="${meanY.toFixed(1)}" x2="${width - padR}" y2="${meanY.toFixed(1)}" stroke="#2b8ff3" stroke-dasharray="5 4" stroke-opacity="0.72" stroke-width="1.3"/>
+        <text x="${width - padR - 4}" y="${Math.max(padT + 11, meanY - 5).toFixed(1)}" text-anchor="end" font-size="11" fill="#2b8ff3" class="tabular-nums">Media hist.: ${formatPctEU(meanPct, 1)}</text>
+      `
+      : '';
+
+  const singleDotSvg =
+    points.length === 1
+      ? `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(points[0].avgPct).toFixed(1)}" r="5" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="2"/>`
+      : '';
+
+  container.innerHTML = `
+    <svg data-chart-interactive="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+      ${yTicks
+        .map(
+          (t) => `
+        <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${width - padR}" y2="${t.y.toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>
+        <text x="${padL - 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${formatPctEU(t.v, 0)}</text>
+      `
+        )
+        .join('')}
+      ${meanLineSvg}
+      ${avgArea ? `<path d="${avgArea}" fill="#f59e0b" fill-opacity="0.14"></path>` : ''}
+      ${renderPeak && points.length > 1 ? `<path d="${peakPath}" fill="none" stroke="#ef4444" stroke-width="1.6" stroke-dasharray="4 3" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.88"></path>` : ''}
+      ${points.length > 1 ? `<path d="${avgPath}" fill="none" stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : singleDotSvg}
+      ${xTicks
+        .map(
+          (t, i) => `
+        <text x="${t.x.toFixed(1)}" y="${height - 6}" text-anchor="${i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      <line class="ag-optrisk-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--ag-text-secondary)" stroke-width="1" stroke-dasharray="3 3" style="opacity:0"/>
+      <g class="ag-optrisk-dots"></g>
+      <rect class="ag-optrisk-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;touch-action:pan-y"/>
+    </svg>
+  `;
+
+  const svg = container.querySelector('svg');
+  const hit = svg.querySelector('.ag-optrisk-hit');
+  const cross = svg.querySelector('.ag-optrisk-cross');
+  const dotsG = svg.querySelector('.ag-optrisk-dots');
+
+  function updateHover(clientX, clientY) {
+    const rect = svg.getBoundingClientRect();
+    const scaleX = width / Math.max(1, rect.width);
+    const relX = (clientX - rect.left) * scaleX - padL;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
+    const idx = points.length <= 1 ? 0 : Math.round(ratio * (points.length - 1));
+    const pt = points[idx];
+    if (!pt) return;
+
+    const cx = xOf(idx);
+    cross.setAttribute('x1', cx.toFixed(1));
+    cross.setAttribute('x2', cx.toFixed(1));
+    cross.style.opacity = '0.75';
+
+    dotsG.innerHTML = `
+      <circle cx="${cx.toFixed(1)}" cy="${yOf(pt.avgPct).toFixed(1)}" r="4.8" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="1.8"/>
+      ${renderPeak ? `<circle cx="${cx.toFixed(1)}" cy="${yOf(pt.peakPct).toFixed(1)}" r="3.6" fill="#ef4444" stroke="var(--ag-surface)" stroke-width="1.5"/>` : ''}
+    `;
+
+    const periodTitle =
+      gran === 'DAILY'
+        ? `Día ${formatDateEU(pt.startDate)}`
+        : gran === 'MONTHLY'
+        ? `${formatMonthLabelEU(pt.key)} (${pt.daysCount} d)`
+        : `${pt.label} · ${formatDateEU(pt.startDate)} – ${formatDateEU(pt.endDate)} (${pt.daysCount} d)`;
+
+    const tickersText = pt.tickers.length
+      ? `${pt.tickers.slice(0, 6).join(', ')}${pt.tickers.length > 6 ? ` +${pt.tickers.length - 6}` : ''}`
+      : 'Sin exposición abierta';
+
+    const html = `
+      <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px">
+        ${periodTitle}
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:14px">
+        <span><span style="color:#f59e0b">●</span> ${isAggregated ? 'Media ponderada:' : 'Capital en riesgo:'}</span>
+        <strong class="tabular-nums">${formatPctEU(pt.avgPct, 1)} <span style="font-weight:500;color:var(--ag-text-secondary)">(${formatCurrencyEU(pt.avgDisplay, cur)})</span></strong>
+      </div>
+      ${
+        isAggregated
+          ? `<div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px">
+              <span><span style="color:#ef4444">●</span> Pico máx. (${formatDateEU(pt.peakDate)}):</span>
+              <strong class="tabular-nums" style="color:var(--ag-negative)">${formatPctEU(pt.peakPct, 1)} <span style="font-weight:500">(${formatCurrencyEU(pt.peakDisplay, cur)})</span></strong>
+            </div>`
+          : ''
+      }
+      <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px;color:var(--ag-text-secondary)">
+        <div style="display:flex;justify-content:space-between;gap:12px">
+          <span>Total (Col. Z):</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.avgTotalDisplay, cur)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:1px">
+          <span>Excl. Covered Calls (Col. AA):</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.avgExclCcDisplay, cur)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
+          <span>Oper. activas:</span>
+          <span class="tabular-nums">${isAggregated ? `${formatNumberEU(pt.avgOpenCount, 1)} med. / ${pt.maxOpenCount} máx.` : `${pt.maxOpenCount}`}</span>
+        </div>
+        <div style="margin-top:3px;color:var(--ag-text-muted)">Subyacentes: ${tickersText}</div>
+      </div>
+    `;
+    showTooltip(clientX, clientY, html, rootShell);
+  }
+
+  hit.addEventListener('mousemove', (e) => updateHover(e.clientX, e.clientY));
+  hit.addEventListener('mouseleave', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+  hit.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener('touchend', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
 }
 
 /* === src/components/modals.js === */
@@ -7858,6 +8402,18 @@ function renderOptionsView(data, ui) {
   const optSort = ui.optSort || { key: null, dir: 'asc' };
   const sortedRows = sortOptionRows(filteredRows, optSort);
 
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskSeries = computeOptionsRiskExposureSeries(data, {
+    granularity: riskCfg.granularity || 'WEEKLY',
+    riskMode: riskCfg.riskMode || 'TOTAL'
+  });
+  const riskSum = riskSeries.summary;
+  const granLabels = [
+    { id: 'WEEKLY', label: 'Semanal (Pond.)' },
+    { id: 'DAILY', label: 'Diaria' },
+    { id: 'MONTHLY', label: 'Mensual (Pond.)' }
+  ];
+
   return `
     <div class="space-y-5">
       <!-- Zona EXCLUSIVA de Subida de Plantilla Excel ("Tracker Options") -->
@@ -7933,6 +8489,131 @@ function renderOptionsView(data, ui) {
           <div class="text-xs mt-1.5 tabular-nums" style="color:var(--ag-text-muted)">
             Excl. Covered Calls: ${formatCurrencyEU(openCapRiskExclDisplay, globalCur)}
           </div>
+        </div>
+      </div>
+
+      <!-- Nueva Gráfica: Evolución Histórica del Capital en Riesgo en Opciones (% sobre Cartera) -->
+      <div class="ag-card" id="opt-risk-exposure-card">
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-base font-semibold m-0">Capital en Riesgo en Opciones (% sobre Cartera)</h3>
+              ${
+                riskSeries.firstDate
+                  ? `<span class="ag-badge ag-badge-amber">Desde ${formatDateEU(riskSeries.firstDate)}</span>`
+                  : ''
+              }
+            </div>
+            <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+              ${
+                riskSeries.points.length
+                  ? `Calculado día a día desde la 1ª operación del Excel "Tracker Options" (${riskSeries.totalDays} días) · Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
+                  : 'Sube tu Excel "Tracker Options" para calcular la exposición histórica de capital en riesgo'
+              }
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Selector de granularidad: Semanal ponderado por días (recomendado) / Diaria / Mensual ponderado -->
+            <div class="ag-seg-group" role="group" aria-label="Granularidad capital en riesgo">
+              ${granLabels
+                .map(
+                  (g) => `
+                <button
+                  type="button"
+                  class="ag-seg-btn ${riskCfg.granularity === g.id ? 'active' : ''}"
+                  data-action="set-opt-risk-granularity"
+                  data-granularity="${g.id}"
+                >
+                  ${g.label}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+
+            <!-- Selector de métrica Excel: Columna Z (Total) vs Columna AA (Excl. Covered Calls) -->
+            <div class="ag-seg-group" role="group" aria-label="Tipo de capital en riesgo">
+              <button
+                type="button"
+                class="ag-seg-btn ${riskCfg.riskMode !== 'EXCL_CC' ? 'active' : ''}"
+                data-action="set-opt-risk-mode"
+                data-mode="TOTAL"
+                title="Incluye todas las operaciones (Columna Z del Excel)"
+              >
+                Total (Col. Z)
+              </button>
+              <button
+                type="button"
+                class="ag-seg-btn ${riskCfg.riskMode === 'EXCL_CC' ? 'active' : ''}"
+                data-action="set-opt-risk-mode"
+                data-mode="EXCL_CC"
+                title="Excluye Covered Calls al estar respaldadas por acciones en cartera (Columna AA del Excel)"
+              >
+                Excl. Covered Calls
+              </button>
+            </div>
+
+            ${
+              riskCfg.granularity !== 'DAILY'
+                ? `
+              <button
+                type="button"
+                class="ag-btn py-1 px-2.5 text-xs"
+                data-action="toggle-opt-risk-peak"
+                style="opacity:${riskCfg.showPeak ? '1' : '0.48'};border-color:${riskCfg.showPeak ? '#ef4444' : 'var(--ag-border)'}"
+                title="Mostrar u ocultar el pico máximo diario alcanzado dentro de cada semana/mes"
+              >
+                <span style="width:8px;height:8px;border-radius:50%;background:#ef4444;display:inline-block"></span>
+                <span>Pico máx.</span>
+              </button>
+            `
+                : ''
+            }
+          </div>
+        </div>
+
+        <!-- Mini KPIs de resumen del histórico de riesgo -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada histórica</div>
+            <div class="text-base font-bold tabular-nums mt-0.5" style="color:#f59e0b">
+              ${formatPctEU(riskSum.avgPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.avgRiskDisplay, globalCur)})</span>
+            </div>
+            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+              ${formatPctEU(riskSum.daysWithExposurePct, 0)} de los días con riesgo abierto
+            </div>
+          </div>
+
+          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo histórico</div>
+            <div class="text-base font-bold tabular-nums mt-0.5" style="color:var(--ag-negative)">
+              ${formatPctEU(riskSum.maxPeakPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.maxPeakDisplay, globalCur)})</span>
+            </div>
+            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+              ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}
+            </div>
+          </div>
+
+          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Exposición actual (hoy)</div>
+            <div class="text-base font-bold tabular-nums mt-0.5">
+              ${formatPctEU(riskSum.currentPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.currentDisplay, globalCur)})</span>
+            </div>
+            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+              ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} hoy
+            </div>
+          </div>
+        </div>
+
+        <div id="options-risk-chart" class="w-full"></div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px]" style="color:var(--ag-text-muted)">
+          <div class="flex flex-wrap items-center gap-3">
+            <span><span style="color:#f59e0b">▬</span> ${riskCfg.granularity === 'DAILY' ? 'Exposición diaria (% cartera)' : 'Media ponderada por días (% cartera)'}</span>
+            ${riskCfg.granularity !== 'DAILY' && riskCfg.showPeak ? '<span><span style="color:#ef4444">┄</span> Pico máximo diario del periodo</span>' : ''}
+            <span><span style="color:#2b8ff3">┄</span> Media histórica</span>
+          </div>
+          <span>Pasa el cursor o toca la gráfica para inspeccionar importes y subyacentes activos</span>
         </div>
       </div>
 
@@ -8103,6 +8784,19 @@ function renderOptionsView(data, ui) {
       </div>
     </div>
   `;
+}
+function mountOptionsCharts(rootShell, data, ui) {
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskSeries = computeOptionsRiskExposureSeries(data, {
+    granularity: riskCfg.granularity || 'WEEKLY',
+    riskMode: riskCfg.riskMode || 'TOTAL'
+  });
+  mountOptionsRiskChart(
+    rootShell.querySelector('#options-risk-chart'),
+    riskSeries,
+    { showPeak: Boolean(riskCfg.showPeak) },
+    rootShell
+  );
 }
 
 /* === src/views/dividends.js === */
@@ -8525,7 +9219,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.15.2';
+const APP_BUILD_VERSION = '2026.12.16.1';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -8811,6 +9505,8 @@ function initPatrimonioApp(mountNode) {
       mountDashboardCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'equities') {
       mountEquitiesCharts(mountNode, data, ui);
+    } else if (ui.activeTab === 'options') {
+      mountOptionsCharts(mountNode, data, ui);
     }
 
     // Configurar zonas Drag & Drop de Excel si existen
@@ -9910,6 +10606,30 @@ function initPatrimonioApp(mountNode) {
     }
 
     // Opciones
+    if (action === 'set-opt-risk-granularity') {
+      const gran = actionEl.getAttribute('data-granularity') || 'WEEKLY';
+      store.updateUi((u) => {
+        u.optRiskChart = { ...(u.optRiskChart || {}), granularity: gran };
+      });
+      return;
+    }
+
+    if (action === 'set-opt-risk-mode') {
+      const mode = actionEl.getAttribute('data-mode') || 'TOTAL';
+      store.updateUi((u) => {
+        u.optRiskChart = { ...(u.optRiskChart || {}), riskMode: mode };
+      });
+      return;
+    }
+
+    if (action === 'toggle-opt-risk-peak') {
+      store.updateUi((u) => {
+        const curCfg = u.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+        u.optRiskChart = { ...curCfg, showPeak: !curCfg.showPeak };
+      });
+      return;
+    }
+
     if (action === 'sort-opt-column') {
       const colKey = actionEl.getAttribute('data-col');
       const numericCols = new Set(['I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AL', 'AM', 'AN', 'AP', 'AQ', 'AR', 'AS']);
@@ -10601,6 +11321,7 @@ function initPatrimonioApp(mountNode) {
       const ui = store.getUi();
       if (ui.activeTab === 'dashboard') mountDashboardCharts(mountNode, data, ui);
       else if (ui.activeTab === 'equities') mountEquitiesCharts(mountNode, data, ui);
+      else if (ui.activeTab === 'options') mountOptionsCharts(mountNode, data, ui);
       if (ui.openDropdown) adjustOpenDropdownPosition();
     });
   });

@@ -1041,3 +1041,325 @@ export function computeNetIncomeMetrics(state, rangeOrYear = 'YTD', anchorOverri
     monthlyBreakdown
   };
 }
+
+function isoDateToUtcDayNum(iso) {
+  if (!iso || typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const [y, m, d] = iso.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+function utcDayNumToIsoDate(dayNum) {
+  const dt = new Date(dayNum * 86400000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getIsoWeekLabel(isoDate) {
+  const dayNum = isoDateToUtcDayNum(isoDate);
+  if (dayNum === null) return isoDate;
+  const d = new Date(dayNum * 86400000);
+  const dayOfWeek = d.getUTCDay() || 7; // 1=Mon..7=Sun
+  d.setUTCDate(d.getUTCDate() + 4 - dayOfWeek);
+  const yearStart = Date.UTC(d.getUTCFullYear(), 0, 1);
+  const weekNo = Math.ceil(((d.getTime() - yearStart) / 86400000 + 1) / 7);
+  return `S${String(weekNo).padStart(2, '0')} ${d.getUTCFullYear()}`;
+}
+
+/**
+ * Calcula la serie histórica de Capital en Riesgo en Opciones (% sobre Patrimonio Neto Total e importe)
+ * desde la primera operación registrada en el Excel "Tracker Options" hasta hoy.
+ * Soporta granularidad:
+ * - 'WEEKLY': media semanal ponderada por días + pico máximo diario de cada semana (recomendada)
+ * - 'DAILY': exposición diaria exacta día a día
+ * - 'MONTHLY': media mensual ponderada por días + pico máximo diario del mes
+ * Soporta métrica:
+ * - 'TOTAL': Columna Z (Capital at risk total)
+ * - 'EXCL_CC': Columna AA (Capital at risk excl. Covered Calls)
+ */
+export function computeOptionsRiskExposureSeries(
+  state,
+  { granularity = 'WEEKLY', riskMode = 'TOTAL', refDateIso = null } = {}
+) {
+  const usdToEur = Number(state?.meta?.usdToEur) || 0.92421;
+  const displayCurrency = state?.meta?.displayCurrency || 'EUR';
+  const optCurrency = (state?.options?.currency || 'USD').toUpperCase();
+  const rows = state?.options?.rows || [];
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const todayNum = isoDateToUtcDayNum(todayIso);
+
+  const gp = computeGlobalPortfolio(state);
+  const netWorthEur = Math.max(0, Number(gp?.netWorthEur) || 0);
+  const netWorthDisplay = convertCurrency(netWorthEur, 'EUR', displayCurrency, usdToEur);
+
+  // Construir intervalos exactos de actividad [startNum, endNum] por operación
+  const intervals = [];
+  let minStartNum = Infinity;
+
+  rows.forEach((r) => {
+    const openIso = typeof r.B === 'string' ? r.B.trim().slice(0, 10) : '';
+    const startNum = isoDateToUtcDayNum(openIso);
+    if (startNum === null || startNum > todayNum) return;
+
+    const status = getOptionNormalizedStatus(r);
+    const expIso = typeof r.H === 'string' ? r.H.trim().slice(0, 10) : '';
+    const closeIso = typeof r.U === 'string' ? r.U.trim().slice(0, 10) : '';
+
+    let rawEndIso = todayIso;
+    if (status === 'Open') {
+      rawEndIso = expIso && expIso < todayIso ? expIso : todayIso;
+    } else {
+      rawEndIso = closeIso || expIso || openIso;
+    }
+    let endNum = isoDateToUtcDayNum(rawEndIso);
+    if (endNum === null) endNum = startNum;
+    if (endNum > todayNum) endNum = todayNum;
+    if (endNum < startNum) endNum = startNum;
+
+    const qty = Math.abs(Number(r.L) || 0);
+    const strike = Math.abs(Number(r.K) || 0);
+    const multip = Number(r.R) || 100;
+    const prem = Number(r.I) || 0;
+    const sideLower = String(r.G || 'Sell').toLowerCase();
+    const stratLower = String(r.E || '').toLowerCase();
+
+    let totalRiskOrig = Number(r.Z);
+    if (!Number.isFinite(totalRiskOrig) || totalRiskOrig < 0) {
+      totalRiskOrig = strike > 0 && qty > 0
+        ? Math.max(0, strike * multip * qty - (sideLower === 'sell' ? prem * multip * qty : 0))
+        : 0;
+    }
+
+    let exclCcOrig;
+    if (r.AA !== null && r.AA !== undefined && r.AA !== '' && Number.isFinite(Number(r.AA))) {
+      exclCcOrig = Math.max(0, Number(r.AA));
+    } else if (stratLower.includes('covered call') || stratLower === 'cc') {
+      exclCcOrig = 0;
+    } else {
+      exclCcOrig = totalRiskOrig;
+    }
+
+    const totalRiskEur = convertCurrency(totalRiskOrig, optCurrency, 'EUR', usdToEur);
+    const exclCcEur = convertCurrency(exclCcOrig, optCurrency, 'EUR', usdToEur);
+
+    if (startNum < minStartNum) minStartNum = startNum;
+    intervals.push({
+      startNum,
+      endNum,
+      ticker: String(r.C || '—').trim(),
+      strategy: String(r.E || '').trim(),
+      status,
+      totalRiskEur,
+      exclCcEur
+    });
+  });
+
+  if (!intervals.length || !Number.isFinite(minStartNum)) {
+    return {
+      granularity,
+      riskMode,
+      firstDate: null,
+      endDate: todayIso,
+      totalDays: 0,
+      netWorthEur,
+      netWorthDisplay,
+      displayCurrency,
+      points: [],
+      summary: {
+        avgRiskDisplay: 0,
+        avgPct: 0,
+        maxPeakDisplay: 0,
+        maxPeakPct: 0,
+        maxPeakDate: null,
+        currentDisplay: 0,
+        currentPct: 0,
+        currentOpenCount: 0,
+        daysWithExposurePct: 0
+      }
+    };
+  }
+
+  // Barrido diario exacto desde la primera operación hasta hoy
+  const dailyRecords = [];
+  let sumSelectedEur = 0;
+  let maxPeakEur = 0;
+  let maxPeakDate = utcDayNumToIsoDate(minStartNum);
+  let daysWithExposure = 0;
+
+  for (let dNum = minStartNum; dNum <= todayNum; dNum++) {
+    let dayTotalEur = 0;
+    let dayExclCcEur = 0;
+    let activeCount = 0;
+    const activeTickersSet = new Set();
+
+    for (let i = 0; i < intervals.length; i++) {
+      const iv = intervals[i];
+      if (dNum >= iv.startNum && dNum <= iv.endNum) {
+        dayTotalEur += iv.totalRiskEur;
+        dayExclCcEur += iv.exclCcEur;
+        const activeVal = riskMode === 'EXCL_CC' ? iv.exclCcEur : iv.totalRiskEur;
+        if (activeVal > 0) {
+          activeCount += 1;
+          activeTickersSet.add(iv.ticker);
+        }
+      }
+    }
+
+    const selectedEur = riskMode === 'EXCL_CC' ? dayExclCcEur : dayTotalEur;
+    const pct = netWorthEur > 0 ? (selectedEur / netWorthEur) * 100 : 0;
+    const dateIso = utcDayNumToIsoDate(dNum);
+
+    sumSelectedEur += selectedEur;
+    if (selectedEur > 0) daysWithExposure += 1;
+    if (selectedEur >= maxPeakEur && (selectedEur > maxPeakEur || dNum === minStartNum)) {
+      maxPeakEur = selectedEur;
+      maxPeakDate = dateIso;
+    }
+
+    dailyRecords.push({
+      dayNum: dNum,
+      date: dateIso,
+      selectedEur,
+      totalRiskEur: dayTotalEur,
+      exclCcEur: dayExclCcEur,
+      pct,
+      activeCount,
+      tickers: Array.from(activeTickersSet)
+    });
+  }
+
+  const totalDays = dailyRecords.length;
+  const globalAvgEur = totalDays > 0 ? sumSelectedEur / totalDays : 0;
+  const lastDay = dailyRecords[dailyRecords.length - 1];
+
+  // Agrupación según granularidad elegida
+  const points = [];
+  if (granularity === 'DAILY') {
+    dailyRecords.forEach((dr) => {
+      const avgDisplay = convertCurrency(dr.selectedEur, 'EUR', displayCurrency, usdToEur);
+      points.push({
+        key: dr.date,
+        date: dr.date,
+        startDate: dr.date,
+        endDate: dr.date,
+        label: dr.date,
+        daysCount: 1,
+        avgEur: dr.selectedEur,
+        avgDisplay,
+        avgPct: dr.pct,
+        peakEur: dr.selectedEur,
+        peakDisplay: avgDisplay,
+        peakPct: dr.pct,
+        peakDate: dr.date,
+        avgTotalDisplay: convertCurrency(dr.totalRiskEur, 'EUR', displayCurrency, usdToEur),
+        avgExclCcDisplay: convertCurrency(dr.exclCcEur, 'EUR', displayCurrency, usdToEur),
+        avgOpenCount: dr.activeCount,
+        maxOpenCount: dr.activeCount,
+        tickers: dr.tickers
+      });
+    });
+  } else {
+    const buckets = new Map();
+    dailyRecords.forEach((dr) => {
+      let bucketKey;
+      let bucketLabel;
+      if (granularity === 'MONTHLY') {
+        bucketKey = dr.date.slice(0, 7);
+        bucketLabel = bucketKey;
+      } else {
+        // Semana ISO empezando en lunes (1970-01-01 fue jueves -> offset +3)
+        const dowMon0 = (((dr.dayNum + 3) % 7) + 7) % 7;
+        const monDayNum = dr.dayNum - dowMon0;
+        const monIso = utcDayNumToIsoDate(monDayNum);
+        bucketKey = monIso;
+        bucketLabel = getIsoWeekLabel(monIso);
+      }
+
+      if (!buckets.has(bucketKey)) {
+        buckets.set(bucketKey, {
+          key: bucketKey,
+          label: bucketLabel,
+          startDate: dr.date,
+          endDate: dr.date,
+          daysCount: 0,
+          sumSelectedEur: 0,
+          sumTotalEur: 0,
+          sumExclCcEur: 0,
+          sumPct: 0,
+          sumOpenCount: 0,
+          maxOpenCount: 0,
+          peakEur: -1,
+          peakPct: 0,
+          peakDate: dr.date,
+          tickersSet: new Set()
+        });
+      }
+      const b = buckets.get(bucketKey);
+      b.endDate = dr.date;
+      b.daysCount += 1;
+      b.sumSelectedEur += dr.selectedEur;
+      b.sumTotalEur += dr.totalRiskEur;
+      b.sumExclCcEur += dr.exclCcEur;
+      b.sumPct += dr.pct;
+      b.sumOpenCount += dr.activeCount;
+      if (dr.activeCount > b.maxOpenCount) b.maxOpenCount = dr.activeCount;
+      if (dr.selectedEur > b.peakEur) {
+        b.peakEur = dr.selectedEur;
+        b.peakPct = dr.pct;
+        b.peakDate = dr.date;
+      }
+      dr.tickers.forEach((t) => b.tickersSet.add(t));
+    });
+
+    Array.from(buckets.values()).forEach((b) => {
+      const avgEur = b.daysCount > 0 ? b.sumSelectedEur / b.daysCount : 0;
+      const avgTotalEur = b.daysCount > 0 ? b.sumTotalEur / b.daysCount : 0;
+      const avgExclCcEur = b.daysCount > 0 ? b.sumExclCcEur / b.daysCount : 0;
+      const peakEur = Math.max(0, b.peakEur);
+      points.push({
+        key: b.key,
+        date: b.startDate,
+        startDate: b.startDate,
+        endDate: b.endDate,
+        label: b.label,
+        daysCount: b.daysCount,
+        avgEur,
+        avgDisplay: convertCurrency(avgEur, 'EUR', displayCurrency, usdToEur),
+        avgPct: b.daysCount > 0 ? b.sumPct / b.daysCount : 0,
+        peakEur,
+        peakDisplay: convertCurrency(peakEur, 'EUR', displayCurrency, usdToEur),
+        peakPct: b.peakPct,
+        peakDate: b.peakDate,
+        avgTotalDisplay: convertCurrency(avgTotalEur, 'EUR', displayCurrency, usdToEur),
+        avgExclCcDisplay: convertCurrency(avgExclCcEur, 'EUR', displayCurrency, usdToEur),
+        avgOpenCount: b.daysCount > 0 ? b.sumOpenCount / b.daysCount : 0,
+        maxOpenCount: b.maxOpenCount,
+        tickers: Array.from(b.tickersSet).sort()
+      });
+    });
+  }
+
+  return {
+    granularity,
+    riskMode,
+    firstDate: utcDayNumToIsoDate(minStartNum),
+    endDate: todayIso,
+    totalDays,
+    netWorthEur,
+    netWorthDisplay,
+    displayCurrency,
+    points,
+    summary: {
+      avgRiskDisplay: convertCurrency(globalAvgEur, 'EUR', displayCurrency, usdToEur),
+      avgPct: netWorthEur > 0 ? (globalAvgEur / netWorthEur) * 100 : 0,
+      maxPeakDisplay: convertCurrency(maxPeakEur, 'EUR', displayCurrency, usdToEur),
+      maxPeakPct: netWorthEur > 0 ? (maxPeakEur / netWorthEur) * 100 : 0,
+      maxPeakDate,
+      currentDisplay: convertCurrency(lastDay?.selectedEur || 0, 'EUR', displayCurrency, usdToEur),
+      currentPct: lastDay?.pct || 0,
+      currentOpenCount: lastDay?.activeCount || 0,
+      daysWithExposurePct: totalDays > 0 ? (daysWithExposure / totalDays) * 100 : 0
+    }
+  };
+}

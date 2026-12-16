@@ -10,13 +10,14 @@ import {
 import {
   getOptionEffectiveDate,
   getOptionNormalizedStatus,
-  computeProgressiveSavingsTaxSpain
+  computeProgressiveSavingsTaxSpain,
+  computeOptionsRiskExposureSeries
 } from '../core/quant.js';
 import {
   DEFAULT_OPTIONS_VISIBLE_COLS,
   MOBILE_OPTIONS_COLS
 } from '../state/store.js';
-import { DISTRIBUTION_PALETTE, escapeAttr } from '../components/charts.js';
+import { DISTRIBUTION_PALETTE, mountOptionsRiskChart, escapeAttr } from '../components/charts.js';
 
 const PCT_RATIO_COLS = new Set(['M', 'N', 'S', 'AB', 'AD']);
 const CURRENCY_USD_COLS = new Set(['I', 'J', 'K', 'Q', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AM', 'AN', 'AP', 'AQ', 'AR', 'AS']);
@@ -270,6 +271,18 @@ export function renderOptionsView(data, ui) {
   const optSort = ui.optSort || { key: null, dir: 'asc' };
   const sortedRows = sortOptionRows(filteredRows, optSort);
 
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskSeries = computeOptionsRiskExposureSeries(data, {
+    granularity: riskCfg.granularity || 'WEEKLY',
+    riskMode: riskCfg.riskMode || 'TOTAL'
+  });
+  const riskSum = riskSeries.summary;
+  const granLabels = [
+    { id: 'WEEKLY', label: 'Semanal (Pond.)' },
+    { id: 'DAILY', label: 'Diaria' },
+    { id: 'MONTHLY', label: 'Mensual (Pond.)' }
+  ];
+
   return `
     <div class="space-y-5">
       <!-- Zona EXCLUSIVA de Subida de Plantilla Excel ("Tracker Options") -->
@@ -345,6 +358,131 @@ export function renderOptionsView(data, ui) {
           <div class="text-xs mt-1.5 tabular-nums" style="color:var(--ag-text-muted)">
             Excl. Covered Calls: ${formatCurrencyEU(openCapRiskExclDisplay, globalCur)}
           </div>
+        </div>
+      </div>
+
+      <!-- Nueva Gráfica: Evolución Histórica del Capital en Riesgo en Opciones (% sobre Cartera) -->
+      <div class="ag-card" id="opt-risk-exposure-card">
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-base font-semibold m-0">Capital en Riesgo en Opciones (% sobre Cartera)</h3>
+              ${
+                riskSeries.firstDate
+                  ? `<span class="ag-badge ag-badge-amber">Desde ${formatDateEU(riskSeries.firstDate)}</span>`
+                  : ''
+              }
+            </div>
+            <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+              ${
+                riskSeries.points.length
+                  ? `Calculado día a día desde la 1ª operación del Excel "Tracker Options" (${riskSeries.totalDays} días) · Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
+                  : 'Sube tu Excel "Tracker Options" para calcular la exposición histórica de capital en riesgo'
+              }
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Selector de granularidad: Semanal ponderado por días (recomendado) / Diaria / Mensual ponderado -->
+            <div class="ag-seg-group" role="group" aria-label="Granularidad capital en riesgo">
+              ${granLabels
+                .map(
+                  (g) => `
+                <button
+                  type="button"
+                  class="ag-seg-btn ${riskCfg.granularity === g.id ? 'active' : ''}"
+                  data-action="set-opt-risk-granularity"
+                  data-granularity="${g.id}"
+                >
+                  ${g.label}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+
+            <!-- Selector de métrica Excel: Columna Z (Total) vs Columna AA (Excl. Covered Calls) -->
+            <div class="ag-seg-group" role="group" aria-label="Tipo de capital en riesgo">
+              <button
+                type="button"
+                class="ag-seg-btn ${riskCfg.riskMode !== 'EXCL_CC' ? 'active' : ''}"
+                data-action="set-opt-risk-mode"
+                data-mode="TOTAL"
+                title="Incluye todas las operaciones (Columna Z del Excel)"
+              >
+                Total (Col. Z)
+              </button>
+              <button
+                type="button"
+                class="ag-seg-btn ${riskCfg.riskMode === 'EXCL_CC' ? 'active' : ''}"
+                data-action="set-opt-risk-mode"
+                data-mode="EXCL_CC"
+                title="Excluye Covered Calls al estar respaldadas por acciones en cartera (Columna AA del Excel)"
+              >
+                Excl. Covered Calls
+              </button>
+            </div>
+
+            ${
+              riskCfg.granularity !== 'DAILY'
+                ? `
+              <button
+                type="button"
+                class="ag-btn py-1 px-2.5 text-xs"
+                data-action="toggle-opt-risk-peak"
+                style="opacity:${riskCfg.showPeak ? '1' : '0.48'};border-color:${riskCfg.showPeak ? '#ef4444' : 'var(--ag-border)'}"
+                title="Mostrar u ocultar el pico máximo diario alcanzado dentro de cada semana/mes"
+              >
+                <span style="width:8px;height:8px;border-radius:50%;background:#ef4444;display:inline-block"></span>
+                <span>Pico máx.</span>
+              </button>
+            `
+                : ''
+            }
+          </div>
+        </div>
+
+        <!-- Mini KPIs de resumen del histórico de riesgo -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada histórica</div>
+            <div class="text-base font-bold tabular-nums mt-0.5" style="color:#f59e0b">
+              ${formatPctEU(riskSum.avgPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.avgRiskDisplay, globalCur)})</span>
+            </div>
+            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+              ${formatPctEU(riskSum.daysWithExposurePct, 0)} de los días con riesgo abierto
+            </div>
+          </div>
+
+          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo histórico</div>
+            <div class="text-base font-bold tabular-nums mt-0.5" style="color:var(--ag-negative)">
+              ${formatPctEU(riskSum.maxPeakPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.maxPeakDisplay, globalCur)})</span>
+            </div>
+            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+              ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}
+            </div>
+          </div>
+
+          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Exposición actual (hoy)</div>
+            <div class="text-base font-bold tabular-nums mt-0.5">
+              ${formatPctEU(riskSum.currentPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.currentDisplay, globalCur)})</span>
+            </div>
+            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+              ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} hoy
+            </div>
+          </div>
+        </div>
+
+        <div id="options-risk-chart" class="w-full"></div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px]" style="color:var(--ag-text-muted)">
+          <div class="flex flex-wrap items-center gap-3">
+            <span><span style="color:#f59e0b">▬</span> ${riskCfg.granularity === 'DAILY' ? 'Exposición diaria (% cartera)' : 'Media ponderada por días (% cartera)'}</span>
+            ${riskCfg.granularity !== 'DAILY' && riskCfg.showPeak ? '<span><span style="color:#ef4444">┄</span> Pico máximo diario del periodo</span>' : ''}
+            <span><span style="color:#2b8ff3">┄</span> Media histórica</span>
+          </div>
+          <span>Pasa el cursor o toca la gráfica para inspeccionar importes y subyacentes activos</span>
         </div>
       </div>
 
@@ -515,4 +653,18 @@ export function renderOptionsView(data, ui) {
       </div>
     </div>
   `;
+}
+
+export function mountOptionsCharts(rootShell, data, ui) {
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskSeries = computeOptionsRiskExposureSeries(data, {
+    granularity: riskCfg.granularity || 'WEEKLY',
+    riskMode: riskCfg.riskMode || 'TOTAL'
+  });
+  mountOptionsRiskChart(
+    rootShell.querySelector('#options-risk-chart'),
+    riskSeries,
+    { showPeak: Boolean(riskCfg.showPeak) },
+    rootShell
+  );
 }

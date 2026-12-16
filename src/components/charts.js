@@ -505,4 +505,213 @@ export function renderUnifiedDistributionHtml(items = [], totalNetWorthDisplay =
   `;
 }
 
+/**
+ * 5) Gráfico de Evolución de Capital en Riesgo en Opciones (% sobre Patrimonio Neto Total)
+ * Muestra media ponderada por días (Semanal / Mensual) o serie Diaria exacta + línea opcional de pico máximo.
+ */
+export function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, rootShell) {
+  if (!container) return;
+  const points = riskSeries?.points || [];
+  const summary = riskSeries?.summary || {};
+  const cur = riskSeries?.displayCurrency || 'EUR';
+  const gran = riskSeries?.granularity || 'WEEKLY';
+  const isAggregated = gran !== 'DAILY';
+  const renderPeak = Boolean(showPeak && isAggregated);
+
+  if (!points.length) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Sube tu plantilla Excel "Tracker Options" con operaciones fechadas para visualizar la evolución del capital en riesgo.</div>`;
+    return;
+  }
+
+  const width = Math.max(300, container.clientWidth || 760);
+  const height = 270;
+  const padL = 52;
+  const padR = 16;
+  const padT = 16;
+  const padB = 30;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  let maxPct = 10;
+  points.forEach((pt) => {
+    const v = renderPeak ? Math.max(pt.avgPct, pt.peakPct) : pt.avgPct;
+    if (v > maxPct) maxPct = v;
+  });
+  // Redondeo limpio hacia arriba del techo Y
+  const stepY = maxPct <= 25 ? 5 : maxPct <= 60 ? 10 : maxPct <= 120 ? 20 : 25;
+  const yMax = Math.max(stepY, Math.ceil((maxPct * 1.12) / stepY) * stepY);
+  const yMin = 0;
+
+  const xOf = (idx) => padL + (points.length <= 1 ? plotW / 2 : (idx / (points.length - 1)) * plotW);
+  const yOf = (val) => padT + plotH - ((Math.max(yMin, val) - yMin) / Math.max(0.01, yMax - yMin)) * plotH;
+
+  const yTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = (yMax * i) / 4;
+    yTicks.push({ v, y: yOf(v) });
+  }
+
+  const xTickCount = Math.min(points.length, width < 480 ? 4 : 6);
+  const xTicks = [];
+  const usedIdx = new Set();
+  for (let i = 0; i < xTickCount; i++) {
+    const idx = xTickCount <= 1 ? 0 : Math.round((i * (points.length - 1)) / (xTickCount - 1));
+    if (usedIdx.has(idx)) continue;
+    usedIdx.add(idx);
+    const pt = points[idx];
+    const lbl = gran === 'MONTHLY'
+      ? formatMonthLabelEU(pt.key)
+      : formatDateEU(pt.startDate);
+    xTicks.push({ idx, x: xOf(idx), label: lbl });
+  }
+
+  const avgPath = points
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(pt.avgPct).toFixed(1)}`)
+    .join(' ');
+  const avgArea = points.length > 1
+    ? `${avgPath} L${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+    : '';
+  const peakPath = renderPeak
+    ? points.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(pt.peakPct).toFixed(1)}`).join(' ')
+    : '';
+
+  const meanPct = Number(summary.avgPct) || 0;
+  const meanY = yOf(meanPct);
+  const meanLineSvg =
+    meanPct > 0 && meanY >= padT && meanY <= padT + plotH
+      ? `
+        <line x1="${padL}" y1="${meanY.toFixed(1)}" x2="${width - padR}" y2="${meanY.toFixed(1)}" stroke="#2b8ff3" stroke-dasharray="5 4" stroke-opacity="0.72" stroke-width="1.3"/>
+        <text x="${width - padR - 4}" y="${Math.max(padT + 11, meanY - 5).toFixed(1)}" text-anchor="end" font-size="11" fill="#2b8ff3" class="tabular-nums">Media hist.: ${formatPctEU(meanPct, 1)}</text>
+      `
+      : '';
+
+  const singleDotSvg =
+    points.length === 1
+      ? `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(points[0].avgPct).toFixed(1)}" r="5" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="2"/>`
+      : '';
+
+  container.innerHTML = `
+    <svg data-chart-interactive="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+      ${yTicks
+        .map(
+          (t) => `
+        <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${width - padR}" y2="${t.y.toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>
+        <text x="${padL - 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${formatPctEU(t.v, 0)}</text>
+      `
+        )
+        .join('')}
+      ${meanLineSvg}
+      ${avgArea ? `<path d="${avgArea}" fill="#f59e0b" fill-opacity="0.14"></path>` : ''}
+      ${renderPeak && points.length > 1 ? `<path d="${peakPath}" fill="none" stroke="#ef4444" stroke-width="1.6" stroke-dasharray="4 3" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.88"></path>` : ''}
+      ${points.length > 1 ? `<path d="${avgPath}" fill="none" stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : singleDotSvg}
+      ${xTicks
+        .map(
+          (t, i) => `
+        <text x="${t.x.toFixed(1)}" y="${height - 6}" text-anchor="${i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      <line class="ag-optrisk-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--ag-text-secondary)" stroke-width="1" stroke-dasharray="3 3" style="opacity:0"/>
+      <g class="ag-optrisk-dots"></g>
+      <rect class="ag-optrisk-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;touch-action:pan-y"/>
+    </svg>
+  `;
+
+  const svg = container.querySelector('svg');
+  const hit = svg.querySelector('.ag-optrisk-hit');
+  const cross = svg.querySelector('.ag-optrisk-cross');
+  const dotsG = svg.querySelector('.ag-optrisk-dots');
+
+  function updateHover(clientX, clientY) {
+    const rect = svg.getBoundingClientRect();
+    const scaleX = width / Math.max(1, rect.width);
+    const relX = (clientX - rect.left) * scaleX - padL;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
+    const idx = points.length <= 1 ? 0 : Math.round(ratio * (points.length - 1));
+    const pt = points[idx];
+    if (!pt) return;
+
+    const cx = xOf(idx);
+    cross.setAttribute('x1', cx.toFixed(1));
+    cross.setAttribute('x2', cx.toFixed(1));
+    cross.style.opacity = '0.75';
+
+    dotsG.innerHTML = `
+      <circle cx="${cx.toFixed(1)}" cy="${yOf(pt.avgPct).toFixed(1)}" r="4.8" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="1.8"/>
+      ${renderPeak ? `<circle cx="${cx.toFixed(1)}" cy="${yOf(pt.peakPct).toFixed(1)}" r="3.6" fill="#ef4444" stroke="var(--ag-surface)" stroke-width="1.5"/>` : ''}
+    `;
+
+    const periodTitle =
+      gran === 'DAILY'
+        ? `Día ${formatDateEU(pt.startDate)}`
+        : gran === 'MONTHLY'
+        ? `${formatMonthLabelEU(pt.key)} (${pt.daysCount} d)`
+        : `${pt.label} · ${formatDateEU(pt.startDate)} – ${formatDateEU(pt.endDate)} (${pt.daysCount} d)`;
+
+    const tickersText = pt.tickers.length
+      ? `${pt.tickers.slice(0, 6).join(', ')}${pt.tickers.length > 6 ? ` +${pt.tickers.length - 6}` : ''}`
+      : 'Sin exposición abierta';
+
+    const html = `
+      <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px">
+        ${periodTitle}
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:14px">
+        <span><span style="color:#f59e0b">●</span> ${isAggregated ? 'Media ponderada:' : 'Capital en riesgo:'}</span>
+        <strong class="tabular-nums">${formatPctEU(pt.avgPct, 1)} <span style="font-weight:500;color:var(--ag-text-secondary)">(${formatCurrencyEU(pt.avgDisplay, cur)})</span></strong>
+      </div>
+      ${
+        isAggregated
+          ? `<div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px">
+              <span><span style="color:#ef4444">●</span> Pico máx. (${formatDateEU(pt.peakDate)}):</span>
+              <strong class="tabular-nums" style="color:var(--ag-negative)">${formatPctEU(pt.peakPct, 1)} <span style="font-weight:500">(${formatCurrencyEU(pt.peakDisplay, cur)})</span></strong>
+            </div>`
+          : ''
+      }
+      <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px;color:var(--ag-text-secondary)">
+        <div style="display:flex;justify-content:space-between;gap:12px">
+          <span>Total (Col. Z):</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.avgTotalDisplay, cur)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:1px">
+          <span>Excl. Covered Calls (Col. AA):</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.avgExclCcDisplay, cur)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
+          <span>Oper. activas:</span>
+          <span class="tabular-nums">${isAggregated ? `${formatNumberEU(pt.avgOpenCount, 1)} med. / ${pt.maxOpenCount} máx.` : `${pt.maxOpenCount}`}</span>
+        </div>
+        <div style="margin-top:3px;color:var(--ag-text-muted)">Subyacentes: ${tickersText}</div>
+      </div>
+    `;
+    showTooltip(clientX, clientY, html, rootShell);
+  }
+
+  hit.addEventListener('mousemove', (e) => updateHover(e.clientX, e.clientY));
+  hit.addEventListener('mouseleave', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+  hit.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener('touchend', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+}
+
 export { escapeAttr };
