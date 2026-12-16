@@ -515,6 +515,8 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
   const summary = riskSeries?.summary || {};
   const cur = riskSeries?.displayCurrency || 'EUR';
   const gran = riskSeries?.granularity || 'WEEKLY';
+  const baseMode = riskSeries?.baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+  const isLiqBase = baseMode === 'LIQUIDITY';
   const isAggregated = gran !== 'DAILY';
   const renderPeak = Boolean(showPeak && isAggregated);
 
@@ -523,22 +525,30 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
     return;
   }
 
+  if ((riskSeries?.denomEur || 0) <= 0) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">${
+      isLiqBase
+        ? 'No hay saldo de Liquidez registrado (> 0) para calcular el porcentaje de capital en riesgo sobre liquidez.'
+        : 'Sin patrimonio neto positivo registrado para calcular porcentajes sobre cartera.'
+    }</div>`;
+    return;
+  }
+
   const width = Math.max(300, container.clientWidth || 760);
   const height = 270;
-  const padL = 52;
+  const padL = 58;
   const padR = 16;
   const padT = 16;
   const padB = 30;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  let maxPct = 10;
+  let maxPct = isLiqBase ? 105 : 10;
   points.forEach((pt) => {
     const v = renderPeak ? Math.max(pt.avgPct, pt.peakPct) : pt.avgPct;
     if (v > maxPct) maxPct = v;
   });
-  // Redondeo limpio hacia arriba del techo Y
-  const stepY = maxPct <= 25 ? 5 : maxPct <= 60 ? 10 : maxPct <= 120 ? 20 : 25;
+  const stepY = maxPct <= 25 ? 5 : maxPct <= 60 ? 10 : maxPct <= 140 ? 20 : maxPct <= 300 ? 50 : 100;
   const yMax = Math.max(stepY, Math.ceil((maxPct * 1.12) / stepY) * stepY);
   const yMin = 0;
 
@@ -565,6 +575,7 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
     xTicks.push({ idx, x: xOf(idx), label: lbl });
   }
 
+  const primaryColor = isLiqBase ? '#17b8c8' : '#f59e0b';
   const avgPath = points
     .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(pt.avgPct).toFixed(1)}`)
     .join(' ');
@@ -585,9 +596,19 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
       `
       : '';
 
+  // Línea de referencia 100 % Liquidez (límite Cash-Secured vs uso de margen)
+  const y100 = yOf(100);
+  const cashSecuredLineSvg =
+    isLiqBase && y100 >= padT && y100 <= padT + plotH
+      ? `
+        <line x1="${padL}" y1="${y100.toFixed(1)}" x2="${width - padR}" y2="${y100.toFixed(1)}" stroke="#22c58b" stroke-dasharray="6 4" stroke-opacity="0.82" stroke-width="1.4"/>
+        <text x="${padL + 6}" y="${Math.max(padT + 11, y100 - 5).toFixed(1)}" text-anchor="start" font-size="11" fill="#22c58b" class="tabular-nums">100 % Liquidez (Cash-Secured)</text>
+      `
+      : '';
+
   const singleDotSvg =
     points.length === 1
-      ? `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(points[0].avgPct).toFixed(1)}" r="5" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="2"/>`
+      ? `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(points[0].avgPct).toFixed(1)}" r="5" fill="${primaryColor}" stroke="var(--ag-surface)" stroke-width="2"/>`
       : '';
 
   container.innerHTML = `
@@ -600,10 +621,11 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
       `
         )
         .join('')}
+      ${cashSecuredLineSvg}
       ${meanLineSvg}
-      ${avgArea ? `<path d="${avgArea}" fill="#f59e0b" fill-opacity="0.14"></path>` : ''}
+      ${avgArea ? `<path d="${avgArea}" fill="${primaryColor}" fill-opacity="0.14"></path>` : ''}
       ${renderPeak && points.length > 1 ? `<path d="${peakPath}" fill="none" stroke="#ef4444" stroke-width="1.6" stroke-dasharray="4 3" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.88"></path>` : ''}
-      ${points.length > 1 ? `<path d="${avgPath}" fill="none" stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : singleDotSvg}
+      ${points.length > 1 ? `<path d="${avgPath}" fill="none" stroke="${primaryColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : singleDotSvg}
       ${xTicks
         .map(
           (t, i) => `
@@ -637,7 +659,7 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
     cross.style.opacity = '0.75';
 
     dotsG.innerHTML = `
-      <circle cx="${cx.toFixed(1)}" cy="${yOf(pt.avgPct).toFixed(1)}" r="4.8" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="1.8"/>
+      <circle cx="${cx.toFixed(1)}" cy="${yOf(pt.avgPct).toFixed(1)}" r="4.8" fill="${primaryColor}" stroke="var(--ag-surface)" stroke-width="1.8"/>
       ${renderPeak ? `<circle cx="${cx.toFixed(1)}" cy="${yOf(pt.peakPct).toFixed(1)}" r="3.6" fill="#ef4444" stroke="var(--ag-surface)" stroke-width="1.5"/>` : ''}
     `;
 
@@ -652,12 +674,17 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
       ? `${pt.tickers.slice(0, 6).join(', ')}${pt.tickers.length > 6 ? ` +${pt.tickers.length - 6}` : ''}`
       : 'Sin exposición abierta';
 
+    const baseShort = isLiqBase ? 's/ Liquidez' : 's/ Cartera';
+    const altLine = isLiqBase
+      ? `<div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px"><span>Equiv. % s/ Cartera total:</span><strong class="tabular-nums">${formatPctEU(pt.avgPctPortfolio, 1)}${isAggregated ? ` (pico ${formatPctEU(pt.peakPctPortfolio, 1)})` : ''}</strong></div>`
+      : `<div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px"><span>Equiv. % s/ Liquidez:</span><strong class="tabular-nums" style="color:${pt.avgPctLiquidity > 100 ? 'var(--ag-amber)' : 'var(--ag-positive)'}">${riskSeries.liquidityEur > 0 ? `${formatPctEU(pt.avgPctLiquidity, 1)}${isAggregated ? ` (pico ${formatPctEU(pt.peakPctLiquidity, 1)})` : ''}` : 'Sin liquidez'}</strong></div>`;
+
     const html = `
       <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px">
         ${periodTitle}
       </div>
       <div style="display:flex;justify-content:space-between;gap:14px">
-        <span><span style="color:#f59e0b">●</span> ${isAggregated ? 'Media ponderada:' : 'Capital en riesgo:'}</span>
+        <span><span style="color:${primaryColor}">●</span> ${isAggregated ? `Media ${baseShort}:` : `Riesgo ${baseShort}:`}</span>
         <strong class="tabular-nums">${formatPctEU(pt.avgPct, 1)} <span style="font-weight:500;color:var(--ag-text-secondary)">(${formatCurrencyEU(pt.avgDisplay, cur)})</span></strong>
       </div>
       ${
@@ -669,7 +696,8 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
           : ''
       }
       <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px;color:var(--ag-text-secondary)">
-        <div style="display:flex;justify-content:space-between;gap:12px">
+        ${altLine}
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
           <span>Total (Col. Z):</span>
           <span class="tabular-nums">${formatCurrencyEU(pt.avgTotalDisplay, cur)}</span>
         </div>

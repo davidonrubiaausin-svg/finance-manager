@@ -2510,7 +2510,7 @@ function getIsoWeekLabel(isoDate) {
  */
 function computeOptionsRiskExposureSeries(
   state,
-  { granularity = 'WEEKLY', riskMode = 'TOTAL', refDateIso = null } = {}
+  { granularity = 'WEEKLY', riskMode = 'TOTAL', baseMode = 'PORTFOLIO', refDateIso = null } = {}
 ) {
   const usdToEur = Number(state?.meta?.usdToEur) || 0.92421;
   const displayCurrency = state?.meta?.displayCurrency || 'EUR';
@@ -2522,6 +2522,12 @@ function computeOptionsRiskExposureSeries(
   const gp = computeGlobalPortfolio(state);
   const netWorthEur = Math.max(0, Number(gp?.netWorthEur) || 0);
   const netWorthDisplay = convertCurrency(netWorthEur, 'EUR', displayCurrency, usdToEur);
+  const liquidityEur = Math.max(0, Number(gp?.liquidity?.totalEur) || 0);
+  const liquidityDisplay = convertCurrency(liquidityEur, 'EUR', displayCurrency, usdToEur);
+
+  const normalizedBase = baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+  const denomEur = normalizedBase === 'LIQUIDITY' ? liquidityEur : netWorthEur;
+  const denomDisplay = normalizedBase === 'LIQUIDITY' ? liquidityDisplay : netWorthDisplay;
 
   // Construir intervalos exactos de actividad [startNum, endNum] por operación
   const intervals = [];
@@ -2589,21 +2595,32 @@ function computeOptionsRiskExposureSeries(
     return {
       granularity,
       riskMode,
+      baseMode: normalizedBase,
       firstDate: null,
       endDate: todayIso,
       totalDays: 0,
       netWorthEur,
       netWorthDisplay,
+      liquidityEur,
+      liquidityDisplay,
+      denomEur,
+      denomDisplay,
       displayCurrency,
       points: [],
       summary: {
         avgRiskDisplay: 0,
         avgPct: 0,
+        avgPctPortfolio: 0,
+        avgPctLiquidity: 0,
         maxPeakDisplay: 0,
         maxPeakPct: 0,
+        maxPeakPctPortfolio: 0,
+        maxPeakPctLiquidity: 0,
         maxPeakDate: null,
         currentDisplay: 0,
         currentPct: 0,
+        currentPctPortfolio: 0,
+        currentPctLiquidity: 0,
         currentOpenCount: 0,
         daysWithExposurePct: 0
       }
@@ -2637,7 +2654,9 @@ function computeOptionsRiskExposureSeries(
     }
 
     const selectedEur = riskMode === 'EXCL_CC' ? dayExclCcEur : dayTotalEur;
-    const pct = netWorthEur > 0 ? (selectedEur / netWorthEur) * 100 : 0;
+    const pctPortfolio = netWorthEur > 0 ? (selectedEur / netWorthEur) * 100 : 0;
+    const pctLiquidity = liquidityEur > 0 ? (selectedEur / liquidityEur) * 100 : 0;
+    const pct = normalizedBase === 'LIQUIDITY' ? pctLiquidity : pctPortfolio;
     const dateIso = utcDayNumToIsoDate(dNum);
 
     sumSelectedEur += selectedEur;
@@ -2654,6 +2673,8 @@ function computeOptionsRiskExposureSeries(
       totalRiskEur: dayTotalEur,
       exclCcEur: dayExclCcEur,
       pct,
+      pctPortfolio,
+      pctLiquidity,
       activeCount,
       tickers: Array.from(activeTickersSet)
     });
@@ -2678,9 +2699,13 @@ function computeOptionsRiskExposureSeries(
         avgEur: dr.selectedEur,
         avgDisplay,
         avgPct: dr.pct,
+        avgPctPortfolio: dr.pctPortfolio,
+        avgPctLiquidity: dr.pctLiquidity,
         peakEur: dr.selectedEur,
         peakDisplay: avgDisplay,
         peakPct: dr.pct,
+        peakPctPortfolio: dr.pctPortfolio,
+        peakPctLiquidity: dr.pctLiquidity,
         peakDate: dr.date,
         avgTotalDisplay: convertCurrency(dr.totalRiskEur, 'EUR', displayCurrency, usdToEur),
         avgExclCcDisplay: convertCurrency(dr.exclCcEur, 'EUR', displayCurrency, usdToEur),
@@ -2717,10 +2742,14 @@ function computeOptionsRiskExposureSeries(
           sumTotalEur: 0,
           sumExclCcEur: 0,
           sumPct: 0,
+          sumPctPortfolio: 0,
+          sumPctLiquidity: 0,
           sumOpenCount: 0,
           maxOpenCount: 0,
           peakEur: -1,
           peakPct: 0,
+          peakPctPortfolio: 0,
+          peakPctLiquidity: 0,
           peakDate: dr.date,
           tickersSet: new Set()
         });
@@ -2732,11 +2761,15 @@ function computeOptionsRiskExposureSeries(
       b.sumTotalEur += dr.totalRiskEur;
       b.sumExclCcEur += dr.exclCcEur;
       b.sumPct += dr.pct;
+      b.sumPctPortfolio += dr.pctPortfolio;
+      b.sumPctLiquidity += dr.pctLiquidity;
       b.sumOpenCount += dr.activeCount;
       if (dr.activeCount > b.maxOpenCount) b.maxOpenCount = dr.activeCount;
       if (dr.selectedEur > b.peakEur) {
         b.peakEur = dr.selectedEur;
         b.peakPct = dr.pct;
+        b.peakPctPortfolio = dr.pctPortfolio;
+        b.peakPctLiquidity = dr.pctLiquidity;
         b.peakDate = dr.date;
       }
       dr.tickers.forEach((t) => b.tickersSet.add(t));
@@ -2757,9 +2790,13 @@ function computeOptionsRiskExposureSeries(
         avgEur,
         avgDisplay: convertCurrency(avgEur, 'EUR', displayCurrency, usdToEur),
         avgPct: b.daysCount > 0 ? b.sumPct / b.daysCount : 0,
+        avgPctPortfolio: b.daysCount > 0 ? b.sumPctPortfolio / b.daysCount : 0,
+        avgPctLiquidity: b.daysCount > 0 ? b.sumPctLiquidity / b.daysCount : 0,
         peakEur,
         peakDisplay: convertCurrency(peakEur, 'EUR', displayCurrency, usdToEur),
         peakPct: b.peakPct,
+        peakPctPortfolio: b.peakPctPortfolio,
+        peakPctLiquidity: b.peakPctLiquidity,
         peakDate: b.peakDate,
         avgTotalDisplay: convertCurrency(avgTotalEur, 'EUR', displayCurrency, usdToEur),
         avgExclCcDisplay: convertCurrency(avgExclCcEur, 'EUR', displayCurrency, usdToEur),
@@ -2773,21 +2810,32 @@ function computeOptionsRiskExposureSeries(
   return {
     granularity,
     riskMode,
+    baseMode: normalizedBase,
     firstDate: utcDayNumToIsoDate(minStartNum),
     endDate: todayIso,
     totalDays,
     netWorthEur,
     netWorthDisplay,
+    liquidityEur,
+    liquidityDisplay,
+    denomEur,
+    denomDisplay,
     displayCurrency,
     points,
     summary: {
       avgRiskDisplay: convertCurrency(globalAvgEur, 'EUR', displayCurrency, usdToEur),
-      avgPct: netWorthEur > 0 ? (globalAvgEur / netWorthEur) * 100 : 0,
+      avgPct: denomEur > 0 ? (globalAvgEur / denomEur) * 100 : 0,
+      avgPctPortfolio: netWorthEur > 0 ? (globalAvgEur / netWorthEur) * 100 : 0,
+      avgPctLiquidity: liquidityEur > 0 ? (globalAvgEur / liquidityEur) * 100 : 0,
       maxPeakDisplay: convertCurrency(maxPeakEur, 'EUR', displayCurrency, usdToEur),
-      maxPeakPct: netWorthEur > 0 ? (maxPeakEur / netWorthEur) * 100 : 0,
+      maxPeakPct: denomEur > 0 ? (maxPeakEur / denomEur) * 100 : 0,
+      maxPeakPctPortfolio: netWorthEur > 0 ? (maxPeakEur / netWorthEur) * 100 : 0,
+      maxPeakPctLiquidity: liquidityEur > 0 ? (maxPeakEur / liquidityEur) * 100 : 0,
       maxPeakDate,
       currentDisplay: convertCurrency(lastDay?.selectedEur || 0, 'EUR', displayCurrency, usdToEur),
       currentPct: lastDay?.pct || 0,
+      currentPctPortfolio: lastDay?.pctPortfolio || 0,
+      currentPctLiquidity: lastDay?.pctLiquidity || 0,
       currentOpenCount: lastDay?.activeCount || 0,
       daysWithExposurePct: totalDays > 0 ? (daysWithExposure / totalDays) * 100 : 0
     }
@@ -3567,9 +3615,17 @@ const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.16.2',
+    dateCet: '16/12/2026 11:10 CET',
+    commit: 'pendiente',
+    area: 'Opciones · Capital en Riesgo vs Liquidez',
+    summary: 'Añadido modo "% s/ Liquidez" con línea de referencia 100 % Cash-Secured y doble ratio en tooltip',
+    details: 'La gráfica de Capital en Riesgo en Opciones permite alternar entre "% s/ Cartera" y "% s/ Liquidez", trazando la referencia del 100 % de liquidez (límite Cash-Secured frente a uso de margen) y mostrando ambos ratios en las tarjetas resumen y en el tooltip interactivo.'
+  },
+  {
     version: '2026.12.16.1',
     dateCet: '16/12/2026 10:55 CET',
-    commit: 'pendiente',
+    commit: 'f64130a',
     area: 'Opciones · Gráfica Capital en Riesgo',
     summary: 'Nueva gráfica histórica de Capital en Riesgo (% sobre cartera) desde la 1ª operación de Option Tracker',
     details: 'Barrido diario exacto desde la primera Open date (Col. B) hasta hoy con vista Semanal ponderada por días (por defecto) + línea de pico máximo semanal, selector Diaria / Mensual, cambio Total (Col. Z) vs Excl. Covered Calls (Col. AA), media histórica y tooltip interactivo con subyacentes activos.'
@@ -4615,6 +4671,7 @@ function createStore() {
     optRiskChart: {
       granularity: 'WEEKLY', // 'WEEKLY' | 'DAILY' | 'MONTHLY'
       riskMode: 'TOTAL', // 'TOTAL' (Col Z) | 'EXCL_CC' (Col AA)
+      baseMode: 'PORTFOLIO', // 'PORTFOLIO' | 'LIQUIDITY'
       showPeak: true
     },
     dividendsFilter: {
@@ -5408,6 +5465,8 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
   const summary = riskSeries?.summary || {};
   const cur = riskSeries?.displayCurrency || 'EUR';
   const gran = riskSeries?.granularity || 'WEEKLY';
+  const baseMode = riskSeries?.baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+  const isLiqBase = baseMode === 'LIQUIDITY';
   const isAggregated = gran !== 'DAILY';
   const renderPeak = Boolean(showPeak && isAggregated);
 
@@ -5416,22 +5475,30 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
     return;
   }
 
+  if ((riskSeries?.denomEur || 0) <= 0) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">${
+      isLiqBase
+        ? 'No hay saldo de Liquidez registrado (> 0) para calcular el porcentaje de capital en riesgo sobre liquidez.'
+        : 'Sin patrimonio neto positivo registrado para calcular porcentajes sobre cartera.'
+    }</div>`;
+    return;
+  }
+
   const width = Math.max(300, container.clientWidth || 760);
   const height = 270;
-  const padL = 52;
+  const padL = 58;
   const padR = 16;
   const padT = 16;
   const padB = 30;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  let maxPct = 10;
+  let maxPct = isLiqBase ? 105 : 10;
   points.forEach((pt) => {
     const v = renderPeak ? Math.max(pt.avgPct, pt.peakPct) : pt.avgPct;
     if (v > maxPct) maxPct = v;
   });
-  // Redondeo limpio hacia arriba del techo Y
-  const stepY = maxPct <= 25 ? 5 : maxPct <= 60 ? 10 : maxPct <= 120 ? 20 : 25;
+  const stepY = maxPct <= 25 ? 5 : maxPct <= 60 ? 10 : maxPct <= 140 ? 20 : maxPct <= 300 ? 50 : 100;
   const yMax = Math.max(stepY, Math.ceil((maxPct * 1.12) / stepY) * stepY);
   const yMin = 0;
 
@@ -5458,6 +5525,7 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
     xTicks.push({ idx, x: xOf(idx), label: lbl });
   }
 
+  const primaryColor = isLiqBase ? '#17b8c8' : '#f59e0b';
   const avgPath = points
     .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(pt.avgPct).toFixed(1)}`)
     .join(' ');
@@ -5478,9 +5546,19 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
       `
       : '';
 
+  // Línea de referencia 100 % Liquidez (límite Cash-Secured vs uso de margen)
+  const y100 = yOf(100);
+  const cashSecuredLineSvg =
+    isLiqBase && y100 >= padT && y100 <= padT + plotH
+      ? `
+        <line x1="${padL}" y1="${y100.toFixed(1)}" x2="${width - padR}" y2="${y100.toFixed(1)}" stroke="#22c58b" stroke-dasharray="6 4" stroke-opacity="0.82" stroke-width="1.4"/>
+        <text x="${padL + 6}" y="${Math.max(padT + 11, y100 - 5).toFixed(1)}" text-anchor="start" font-size="11" fill="#22c58b" class="tabular-nums">100 % Liquidez (Cash-Secured)</text>
+      `
+      : '';
+
   const singleDotSvg =
     points.length === 1
-      ? `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(points[0].avgPct).toFixed(1)}" r="5" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="2"/>`
+      ? `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(points[0].avgPct).toFixed(1)}" r="5" fill="${primaryColor}" stroke="var(--ag-surface)" stroke-width="2"/>`
       : '';
 
   container.innerHTML = `
@@ -5493,10 +5571,11 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
       `
         )
         .join('')}
+      ${cashSecuredLineSvg}
       ${meanLineSvg}
-      ${avgArea ? `<path d="${avgArea}" fill="#f59e0b" fill-opacity="0.14"></path>` : ''}
+      ${avgArea ? `<path d="${avgArea}" fill="${primaryColor}" fill-opacity="0.14"></path>` : ''}
       ${renderPeak && points.length > 1 ? `<path d="${peakPath}" fill="none" stroke="#ef4444" stroke-width="1.6" stroke-dasharray="4 3" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.88"></path>` : ''}
-      ${points.length > 1 ? `<path d="${avgPath}" fill="none" stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : singleDotSvg}
+      ${points.length > 1 ? `<path d="${avgPath}" fill="none" stroke="${primaryColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : singleDotSvg}
       ${xTicks
         .map(
           (t, i) => `
@@ -5530,7 +5609,7 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
     cross.style.opacity = '0.75';
 
     dotsG.innerHTML = `
-      <circle cx="${cx.toFixed(1)}" cy="${yOf(pt.avgPct).toFixed(1)}" r="4.8" fill="#f59e0b" stroke="var(--ag-surface)" stroke-width="1.8"/>
+      <circle cx="${cx.toFixed(1)}" cy="${yOf(pt.avgPct).toFixed(1)}" r="4.8" fill="${primaryColor}" stroke="var(--ag-surface)" stroke-width="1.8"/>
       ${renderPeak ? `<circle cx="${cx.toFixed(1)}" cy="${yOf(pt.peakPct).toFixed(1)}" r="3.6" fill="#ef4444" stroke="var(--ag-surface)" stroke-width="1.5"/>` : ''}
     `;
 
@@ -5545,12 +5624,17 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
       ? `${pt.tickers.slice(0, 6).join(', ')}${pt.tickers.length > 6 ? ` +${pt.tickers.length - 6}` : ''}`
       : 'Sin exposición abierta';
 
+    const baseShort = isLiqBase ? 's/ Liquidez' : 's/ Cartera';
+    const altLine = isLiqBase
+      ? `<div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px"><span>Equiv. % s/ Cartera total:</span><strong class="tabular-nums">${formatPctEU(pt.avgPctPortfolio, 1)}${isAggregated ? ` (pico ${formatPctEU(pt.peakPctPortfolio, 1)})` : ''}</strong></div>`
+      : `<div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px"><span>Equiv. % s/ Liquidez:</span><strong class="tabular-nums" style="color:${pt.avgPctLiquidity > 100 ? 'var(--ag-amber)' : 'var(--ag-positive)'}">${riskSeries.liquidityEur > 0 ? `${formatPctEU(pt.avgPctLiquidity, 1)}${isAggregated ? ` (pico ${formatPctEU(pt.peakPctLiquidity, 1)})` : ''}` : 'Sin liquidez'}</strong></div>`;
+
     const html = `
       <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px">
         ${periodTitle}
       </div>
       <div style="display:flex;justify-content:space-between;gap:14px">
-        <span><span style="color:#f59e0b">●</span> ${isAggregated ? 'Media ponderada:' : 'Capital en riesgo:'}</span>
+        <span><span style="color:${primaryColor}">●</span> ${isAggregated ? `Media ${baseShort}:` : `Riesgo ${baseShort}:`}</span>
         <strong class="tabular-nums">${formatPctEU(pt.avgPct, 1)} <span style="font-weight:500;color:var(--ag-text-secondary)">(${formatCurrencyEU(pt.avgDisplay, cur)})</span></strong>
       </div>
       ${
@@ -5562,7 +5646,8 @@ function mountOptionsRiskChart(container, riskSeries, { showPeak = true } = {}, 
           : ''
       }
       <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px;color:var(--ag-text-secondary)">
-        <div style="display:flex;justify-content:space-between;gap:12px">
+        ${altLine}
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
           <span>Total (Col. Z):</span>
           <span class="tabular-nums">${formatCurrencyEU(pt.avgTotalDisplay, cur)}</span>
         </div>
@@ -8402,12 +8487,15 @@ function renderOptionsView(data, ui) {
   const optSort = ui.optSort || { key: null, dir: 'asc' };
   const sortedRows = sortOptionRows(filteredRows, optSort);
 
-  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', baseMode: 'PORTFOLIO', showPeak: true };
+  const isLiqBase = riskCfg.baseMode === 'LIQUIDITY';
   const riskSeries = computeOptionsRiskExposureSeries(data, {
     granularity: riskCfg.granularity || 'WEEKLY',
-    riskMode: riskCfg.riskMode || 'TOTAL'
+    riskMode: riskCfg.riskMode || 'TOTAL',
+    baseMode: isLiqBase ? 'LIQUIDITY' : 'PORTFOLIO'
   });
   const riskSum = riskSeries.summary;
+  const riskPrimaryColor = isLiqBase ? '#17b8c8' : '#f59e0b';
   const granLabels = [
     { id: 'WEEKLY', label: 'Semanal (Pond.)' },
     { id: 'DAILY', label: 'Diaria' },
@@ -8492,27 +8580,55 @@ function renderOptionsView(data, ui) {
         </div>
       </div>
 
-      <!-- Nueva Gráfica: Evolución Histórica del Capital en Riesgo en Opciones (% sobre Cartera) -->
+      <!-- Nueva Gráfica: Evolución Histórica del Capital en Riesgo en Opciones (% sobre Cartera o Liquidez) -->
       <div class="ag-card" id="opt-risk-exposure-card">
         <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
           <div>
             <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-base font-semibold m-0">Capital en Riesgo en Opciones (% sobre Cartera)</h3>
+              <h3 class="text-base font-semibold m-0">
+                Capital en Riesgo en Opciones (${isLiqBase ? '% sobre Liquidez' : '% sobre Cartera'})
+              </h3>
               ${
                 riskSeries.firstDate
-                  ? `<span class="ag-badge ag-badge-amber">Desde ${formatDateEU(riskSeries.firstDate)}</span>`
+                  ? `<span class="ag-badge ${isLiqBase ? 'ag-badge-info' : 'ag-badge-amber'}">Desde ${formatDateEU(riskSeries.firstDate)}</span>`
                   : ''
               }
             </div>
             <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
               ${
                 riskSeries.points.length
-                  ? `Calculado día a día desde la 1ª operación del Excel "Tracker Options" (${riskSeries.totalDays} días) · Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
+                  ? `Calculado día a día desde la 1ª operación del Excel "Tracker Options" (${riskSeries.totalDays} días) · ${
+                      isLiqBase
+                        ? `Ref. Liquidez total: ${formatCurrencyEU(riskSeries.liquidityDisplay, globalCur)} (≤ 100 % = Cash-Secured)`
+                        : `Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
+                    }`
                   : 'Sube tu Excel "Tracker Options" para calcular la exposición histórica de capital en riesgo'
               }
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <!-- Selector de referencia: Cartera Total vs Liquidez únicamente -->
+            <div class="ag-seg-group" role="group" aria-label="Base de comparación del capital en riesgo">
+              <button
+                type="button"
+                class="ag-seg-btn ${!isLiqBase ? 'active' : ''}"
+                data-action="set-opt-risk-base"
+                data-base="PORTFOLIO"
+                title="Porcentaje de capital en riesgo respecto al Patrimonio Neto Total"
+              >
+                % s/ Cartera
+              </button>
+              <button
+                type="button"
+                class="ag-seg-btn ${isLiqBase ? 'active' : ''}"
+                data-action="set-opt-risk-base"
+                data-base="LIQUIDITY"
+                title="Porcentaje de capital en riesgo respecto a tu Liquidez únicamente (≤ 100 % cubierto en efectivo)"
+              >
+                % s/ Liquidez
+              </button>
+            </div>
+
             <!-- Selector de granularidad: Semanal ponderado por días (recomendado) / Diaria / Mensual ponderado -->
             <div class="ag-seg-group" role="group" aria-label="Granularidad capital en riesgo">
               ${granLabels
@@ -8575,32 +8691,32 @@ function renderOptionsView(data, ui) {
         <!-- Mini KPIs de resumen del histórico de riesgo -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
           <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada histórica</div>
-            <div class="text-base font-bold tabular-nums mt-0.5" style="color:#f59e0b">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
+            <div class="text-base font-bold tabular-nums mt-0.5" style="color:${riskPrimaryColor}">
               ${formatPctEU(riskSum.avgPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.avgRiskDisplay, globalCur)})</span>
             </div>
             <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${formatPctEU(riskSum.daysWithExposurePct, 0)} de los días con riesgo abierto
+              ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.avgPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.avgPctLiquidity, 1) : '—'}`} · ${formatPctEU(riskSum.daysWithExposurePct, 0)} días con riesgo
             </div>
           </div>
 
           <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo histórico</div>
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
             <div class="text-base font-bold tabular-nums mt-0.5" style="color:var(--ag-negative)">
               ${formatPctEU(riskSum.maxPeakPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.maxPeakDisplay, globalCur)})</span>
             </div>
             <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}
+              ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}${isLiqBase ? ` · s/ Cartera: ${formatPctEU(riskSum.maxPeakPctPortfolio, 1)}` : (riskSeries.liquidityEur > 0 ? ` · s/ Liquidez: ${formatPctEU(riskSum.maxPeakPctLiquidity, 1)}` : '')}
             </div>
           </div>
 
           <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Exposición actual (hoy)</div>
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Exposición actual hoy (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
             <div class="text-base font-bold tabular-nums mt-0.5">
               ${formatPctEU(riskSum.currentPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.currentDisplay, globalCur)})</span>
             </div>
             <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} hoy
+              ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} · ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.currentPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.currentPctLiquidity, 1) : '—'}`}
             </div>
           </div>
         </div>
@@ -8609,11 +8725,12 @@ function renderOptionsView(data, ui) {
 
         <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px]" style="color:var(--ag-text-muted)">
           <div class="flex flex-wrap items-center gap-3">
-            <span><span style="color:#f59e0b">▬</span> ${riskCfg.granularity === 'DAILY' ? 'Exposición diaria (% cartera)' : 'Media ponderada por días (% cartera)'}</span>
+            <span><span style="color:${riskPrimaryColor}">▬</span> ${riskCfg.granularity === 'DAILY' ? `Exposición diaria (% ${isLiqBase ? 'liquidez' : 'cartera'})` : `Media ponderada (% ${isLiqBase ? 'liquidez' : 'cartera'})`}</span>
             ${riskCfg.granularity !== 'DAILY' && riskCfg.showPeak ? '<span><span style="color:#ef4444">┄</span> Pico máximo diario del periodo</span>' : ''}
+            ${isLiqBase ? '<span><span style="color:#22c58b">┄</span> 100 % Liquidez (Cash-Secured)</span>' : ''}
             <span><span style="color:#2b8ff3">┄</span> Media histórica</span>
           </div>
-          <span>Pasa el cursor o toca la gráfica para inspeccionar importes y subyacentes activos</span>
+          <span>Pasa el cursor o toca la gráfica para inspeccionar ambos ratios y subyacentes</span>
         </div>
       </div>
 
@@ -8786,10 +8903,11 @@ function renderOptionsView(data, ui) {
   `;
 }
 function mountOptionsCharts(rootShell, data, ui) {
-  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', baseMode: 'PORTFOLIO', showPeak: true };
   const riskSeries = computeOptionsRiskExposureSeries(data, {
     granularity: riskCfg.granularity || 'WEEKLY',
-    riskMode: riskCfg.riskMode || 'TOTAL'
+    riskMode: riskCfg.riskMode || 'TOTAL',
+    baseMode: riskCfg.baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO'
   });
   mountOptionsRiskChart(
     rootShell.querySelector('#options-risk-chart'),
@@ -9219,7 +9337,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.16.1';
+const APP_BUILD_VERSION = '2026.12.16.2';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -10606,6 +10724,14 @@ function initPatrimonioApp(mountNode) {
     }
 
     // Opciones
+    if (action === 'set-opt-risk-base') {
+      const base = actionEl.getAttribute('data-base') === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+      store.updateUi((u) => {
+        u.optRiskChart = { ...(u.optRiskChart || {}), baseMode: base };
+      });
+      return;
+    }
+
     if (action === 'set-opt-risk-granularity') {
       const gran = actionEl.getAttribute('data-granularity') || 'WEEKLY';
       store.updateUi((u) => {

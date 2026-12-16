@@ -271,12 +271,15 @@ export function renderOptionsView(data, ui) {
   const optSort = ui.optSort || { key: null, dir: 'asc' };
   const sortedRows = sortOptionRows(filteredRows, optSort);
 
-  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', baseMode: 'PORTFOLIO', showPeak: true };
+  const isLiqBase = riskCfg.baseMode === 'LIQUIDITY';
   const riskSeries = computeOptionsRiskExposureSeries(data, {
     granularity: riskCfg.granularity || 'WEEKLY',
-    riskMode: riskCfg.riskMode || 'TOTAL'
+    riskMode: riskCfg.riskMode || 'TOTAL',
+    baseMode: isLiqBase ? 'LIQUIDITY' : 'PORTFOLIO'
   });
   const riskSum = riskSeries.summary;
+  const riskPrimaryColor = isLiqBase ? '#17b8c8' : '#f59e0b';
   const granLabels = [
     { id: 'WEEKLY', label: 'Semanal (Pond.)' },
     { id: 'DAILY', label: 'Diaria' },
@@ -361,27 +364,55 @@ export function renderOptionsView(data, ui) {
         </div>
       </div>
 
-      <!-- Nueva Gráfica: Evolución Histórica del Capital en Riesgo en Opciones (% sobre Cartera) -->
+      <!-- Nueva Gráfica: Evolución Histórica del Capital en Riesgo en Opciones (% sobre Cartera o Liquidez) -->
       <div class="ag-card" id="opt-risk-exposure-card">
         <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
           <div>
             <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-base font-semibold m-0">Capital en Riesgo en Opciones (% sobre Cartera)</h3>
+              <h3 class="text-base font-semibold m-0">
+                Capital en Riesgo en Opciones (${isLiqBase ? '% sobre Liquidez' : '% sobre Cartera'})
+              </h3>
               ${
                 riskSeries.firstDate
-                  ? `<span class="ag-badge ag-badge-amber">Desde ${formatDateEU(riskSeries.firstDate)}</span>`
+                  ? `<span class="ag-badge ${isLiqBase ? 'ag-badge-info' : 'ag-badge-amber'}">Desde ${formatDateEU(riskSeries.firstDate)}</span>`
                   : ''
               }
             </div>
             <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
               ${
                 riskSeries.points.length
-                  ? `Calculado día a día desde la 1ª operación del Excel "Tracker Options" (${riskSeries.totalDays} días) · Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
+                  ? `Calculado día a día desde la 1ª operación del Excel "Tracker Options" (${riskSeries.totalDays} días) · ${
+                      isLiqBase
+                        ? `Ref. Liquidez total: ${formatCurrencyEU(riskSeries.liquidityDisplay, globalCur)} (≤ 100 % = Cash-Secured)`
+                        : `Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
+                    }`
                   : 'Sube tu Excel "Tracker Options" para calcular la exposición histórica de capital en riesgo'
               }
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <!-- Selector de referencia: Cartera Total vs Liquidez únicamente -->
+            <div class="ag-seg-group" role="group" aria-label="Base de comparación del capital en riesgo">
+              <button
+                type="button"
+                class="ag-seg-btn ${!isLiqBase ? 'active' : ''}"
+                data-action="set-opt-risk-base"
+                data-base="PORTFOLIO"
+                title="Porcentaje de capital en riesgo respecto al Patrimonio Neto Total"
+              >
+                % s/ Cartera
+              </button>
+              <button
+                type="button"
+                class="ag-seg-btn ${isLiqBase ? 'active' : ''}"
+                data-action="set-opt-risk-base"
+                data-base="LIQUIDITY"
+                title="Porcentaje de capital en riesgo respecto a tu Liquidez únicamente (≤ 100 % cubierto en efectivo)"
+              >
+                % s/ Liquidez
+              </button>
+            </div>
+
             <!-- Selector de granularidad: Semanal ponderado por días (recomendado) / Diaria / Mensual ponderado -->
             <div class="ag-seg-group" role="group" aria-label="Granularidad capital en riesgo">
               ${granLabels
@@ -444,32 +475,32 @@ export function renderOptionsView(data, ui) {
         <!-- Mini KPIs de resumen del histórico de riesgo -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
           <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada histórica</div>
-            <div class="text-base font-bold tabular-nums mt-0.5" style="color:#f59e0b">
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
+            <div class="text-base font-bold tabular-nums mt-0.5" style="color:${riskPrimaryColor}">
               ${formatPctEU(riskSum.avgPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.avgRiskDisplay, globalCur)})</span>
             </div>
             <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${formatPctEU(riskSum.daysWithExposurePct, 0)} de los días con riesgo abierto
+              ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.avgPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.avgPctLiquidity, 1) : '—'}`} · ${formatPctEU(riskSum.daysWithExposurePct, 0)} días con riesgo
             </div>
           </div>
 
           <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo histórico</div>
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
             <div class="text-base font-bold tabular-nums mt-0.5" style="color:var(--ag-negative)">
               ${formatPctEU(riskSum.maxPeakPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.maxPeakDisplay, globalCur)})</span>
             </div>
             <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}
+              ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}${isLiqBase ? ` · s/ Cartera: ${formatPctEU(riskSum.maxPeakPctPortfolio, 1)}` : (riskSeries.liquidityEur > 0 ? ` · s/ Liquidez: ${formatPctEU(riskSum.maxPeakPctLiquidity, 1)}` : '')}
             </div>
           </div>
 
           <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Exposición actual (hoy)</div>
+            <div class="text-xs" style="color:var(--ag-text-secondary)">Exposición actual hoy (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
             <div class="text-base font-bold tabular-nums mt-0.5">
               ${formatPctEU(riskSum.currentPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.currentDisplay, globalCur)})</span>
             </div>
             <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} hoy
+              ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} · ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.currentPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.currentPctLiquidity, 1) : '—'}`}
             </div>
           </div>
         </div>
@@ -478,11 +509,12 @@ export function renderOptionsView(data, ui) {
 
         <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px]" style="color:var(--ag-text-muted)">
           <div class="flex flex-wrap items-center gap-3">
-            <span><span style="color:#f59e0b">▬</span> ${riskCfg.granularity === 'DAILY' ? 'Exposición diaria (% cartera)' : 'Media ponderada por días (% cartera)'}</span>
+            <span><span style="color:${riskPrimaryColor}">▬</span> ${riskCfg.granularity === 'DAILY' ? `Exposición diaria (% ${isLiqBase ? 'liquidez' : 'cartera'})` : `Media ponderada (% ${isLiqBase ? 'liquidez' : 'cartera'})`}</span>
             ${riskCfg.granularity !== 'DAILY' && riskCfg.showPeak ? '<span><span style="color:#ef4444">┄</span> Pico máximo diario del periodo</span>' : ''}
+            ${isLiqBase ? '<span><span style="color:#22c58b">┄</span> 100 % Liquidez (Cash-Secured)</span>' : ''}
             <span><span style="color:#2b8ff3">┄</span> Media histórica</span>
           </div>
-          <span>Pasa el cursor o toca la gráfica para inspeccionar importes y subyacentes activos</span>
+          <span>Pasa el cursor o toca la gráfica para inspeccionar ambos ratios y subyacentes</span>
         </div>
       </div>
 
@@ -656,10 +688,11 @@ export function renderOptionsView(data, ui) {
 }
 
 export function mountOptionsCharts(rootShell, data, ui) {
-  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', showPeak: true };
+  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', baseMode: 'PORTFOLIO', showPeak: true };
   const riskSeries = computeOptionsRiskExposureSeries(data, {
     granularity: riskCfg.granularity || 'WEEKLY',
-    riskMode: riskCfg.riskMode || 'TOTAL'
+    riskMode: riskCfg.riskMode || 'TOTAL',
+    baseMode: riskCfg.baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO'
   });
   mountOptionsRiskChart(
     rootShell.querySelector('#options-risk-chart'),

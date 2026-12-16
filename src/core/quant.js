@@ -1080,7 +1080,7 @@ function getIsoWeekLabel(isoDate) {
  */
 export function computeOptionsRiskExposureSeries(
   state,
-  { granularity = 'WEEKLY', riskMode = 'TOTAL', refDateIso = null } = {}
+  { granularity = 'WEEKLY', riskMode = 'TOTAL', baseMode = 'PORTFOLIO', refDateIso = null } = {}
 ) {
   const usdToEur = Number(state?.meta?.usdToEur) || 0.92421;
   const displayCurrency = state?.meta?.displayCurrency || 'EUR';
@@ -1092,6 +1092,12 @@ export function computeOptionsRiskExposureSeries(
   const gp = computeGlobalPortfolio(state);
   const netWorthEur = Math.max(0, Number(gp?.netWorthEur) || 0);
   const netWorthDisplay = convertCurrency(netWorthEur, 'EUR', displayCurrency, usdToEur);
+  const liquidityEur = Math.max(0, Number(gp?.liquidity?.totalEur) || 0);
+  const liquidityDisplay = convertCurrency(liquidityEur, 'EUR', displayCurrency, usdToEur);
+
+  const normalizedBase = baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+  const denomEur = normalizedBase === 'LIQUIDITY' ? liquidityEur : netWorthEur;
+  const denomDisplay = normalizedBase === 'LIQUIDITY' ? liquidityDisplay : netWorthDisplay;
 
   // Construir intervalos exactos de actividad [startNum, endNum] por operación
   const intervals = [];
@@ -1159,21 +1165,32 @@ export function computeOptionsRiskExposureSeries(
     return {
       granularity,
       riskMode,
+      baseMode: normalizedBase,
       firstDate: null,
       endDate: todayIso,
       totalDays: 0,
       netWorthEur,
       netWorthDisplay,
+      liquidityEur,
+      liquidityDisplay,
+      denomEur,
+      denomDisplay,
       displayCurrency,
       points: [],
       summary: {
         avgRiskDisplay: 0,
         avgPct: 0,
+        avgPctPortfolio: 0,
+        avgPctLiquidity: 0,
         maxPeakDisplay: 0,
         maxPeakPct: 0,
+        maxPeakPctPortfolio: 0,
+        maxPeakPctLiquidity: 0,
         maxPeakDate: null,
         currentDisplay: 0,
         currentPct: 0,
+        currentPctPortfolio: 0,
+        currentPctLiquidity: 0,
         currentOpenCount: 0,
         daysWithExposurePct: 0
       }
@@ -1207,7 +1224,9 @@ export function computeOptionsRiskExposureSeries(
     }
 
     const selectedEur = riskMode === 'EXCL_CC' ? dayExclCcEur : dayTotalEur;
-    const pct = netWorthEur > 0 ? (selectedEur / netWorthEur) * 100 : 0;
+    const pctPortfolio = netWorthEur > 0 ? (selectedEur / netWorthEur) * 100 : 0;
+    const pctLiquidity = liquidityEur > 0 ? (selectedEur / liquidityEur) * 100 : 0;
+    const pct = normalizedBase === 'LIQUIDITY' ? pctLiquidity : pctPortfolio;
     const dateIso = utcDayNumToIsoDate(dNum);
 
     sumSelectedEur += selectedEur;
@@ -1224,6 +1243,8 @@ export function computeOptionsRiskExposureSeries(
       totalRiskEur: dayTotalEur,
       exclCcEur: dayExclCcEur,
       pct,
+      pctPortfolio,
+      pctLiquidity,
       activeCount,
       tickers: Array.from(activeTickersSet)
     });
@@ -1248,9 +1269,13 @@ export function computeOptionsRiskExposureSeries(
         avgEur: dr.selectedEur,
         avgDisplay,
         avgPct: dr.pct,
+        avgPctPortfolio: dr.pctPortfolio,
+        avgPctLiquidity: dr.pctLiquidity,
         peakEur: dr.selectedEur,
         peakDisplay: avgDisplay,
         peakPct: dr.pct,
+        peakPctPortfolio: dr.pctPortfolio,
+        peakPctLiquidity: dr.pctLiquidity,
         peakDate: dr.date,
         avgTotalDisplay: convertCurrency(dr.totalRiskEur, 'EUR', displayCurrency, usdToEur),
         avgExclCcDisplay: convertCurrency(dr.exclCcEur, 'EUR', displayCurrency, usdToEur),
@@ -1287,10 +1312,14 @@ export function computeOptionsRiskExposureSeries(
           sumTotalEur: 0,
           sumExclCcEur: 0,
           sumPct: 0,
+          sumPctPortfolio: 0,
+          sumPctLiquidity: 0,
           sumOpenCount: 0,
           maxOpenCount: 0,
           peakEur: -1,
           peakPct: 0,
+          peakPctPortfolio: 0,
+          peakPctLiquidity: 0,
           peakDate: dr.date,
           tickersSet: new Set()
         });
@@ -1302,11 +1331,15 @@ export function computeOptionsRiskExposureSeries(
       b.sumTotalEur += dr.totalRiskEur;
       b.sumExclCcEur += dr.exclCcEur;
       b.sumPct += dr.pct;
+      b.sumPctPortfolio += dr.pctPortfolio;
+      b.sumPctLiquidity += dr.pctLiquidity;
       b.sumOpenCount += dr.activeCount;
       if (dr.activeCount > b.maxOpenCount) b.maxOpenCount = dr.activeCount;
       if (dr.selectedEur > b.peakEur) {
         b.peakEur = dr.selectedEur;
         b.peakPct = dr.pct;
+        b.peakPctPortfolio = dr.pctPortfolio;
+        b.peakPctLiquidity = dr.pctLiquidity;
         b.peakDate = dr.date;
       }
       dr.tickers.forEach((t) => b.tickersSet.add(t));
@@ -1327,9 +1360,13 @@ export function computeOptionsRiskExposureSeries(
         avgEur,
         avgDisplay: convertCurrency(avgEur, 'EUR', displayCurrency, usdToEur),
         avgPct: b.daysCount > 0 ? b.sumPct / b.daysCount : 0,
+        avgPctPortfolio: b.daysCount > 0 ? b.sumPctPortfolio / b.daysCount : 0,
+        avgPctLiquidity: b.daysCount > 0 ? b.sumPctLiquidity / b.daysCount : 0,
         peakEur,
         peakDisplay: convertCurrency(peakEur, 'EUR', displayCurrency, usdToEur),
         peakPct: b.peakPct,
+        peakPctPortfolio: b.peakPctPortfolio,
+        peakPctLiquidity: b.peakPctLiquidity,
         peakDate: b.peakDate,
         avgTotalDisplay: convertCurrency(avgTotalEur, 'EUR', displayCurrency, usdToEur),
         avgExclCcDisplay: convertCurrency(avgExclCcEur, 'EUR', displayCurrency, usdToEur),
@@ -1343,21 +1380,32 @@ export function computeOptionsRiskExposureSeries(
   return {
     granularity,
     riskMode,
+    baseMode: normalizedBase,
     firstDate: utcDayNumToIsoDate(minStartNum),
     endDate: todayIso,
     totalDays,
     netWorthEur,
     netWorthDisplay,
+    liquidityEur,
+    liquidityDisplay,
+    denomEur,
+    denomDisplay,
     displayCurrency,
     points,
     summary: {
       avgRiskDisplay: convertCurrency(globalAvgEur, 'EUR', displayCurrency, usdToEur),
-      avgPct: netWorthEur > 0 ? (globalAvgEur / netWorthEur) * 100 : 0,
+      avgPct: denomEur > 0 ? (globalAvgEur / denomEur) * 100 : 0,
+      avgPctPortfolio: netWorthEur > 0 ? (globalAvgEur / netWorthEur) * 100 : 0,
+      avgPctLiquidity: liquidityEur > 0 ? (globalAvgEur / liquidityEur) * 100 : 0,
       maxPeakDisplay: convertCurrency(maxPeakEur, 'EUR', displayCurrency, usdToEur),
-      maxPeakPct: netWorthEur > 0 ? (maxPeakEur / netWorthEur) * 100 : 0,
+      maxPeakPct: denomEur > 0 ? (maxPeakEur / denomEur) * 100 : 0,
+      maxPeakPctPortfolio: netWorthEur > 0 ? (maxPeakEur / netWorthEur) * 100 : 0,
+      maxPeakPctLiquidity: liquidityEur > 0 ? (maxPeakEur / liquidityEur) * 100 : 0,
       maxPeakDate,
       currentDisplay: convertCurrency(lastDay?.selectedEur || 0, 'EUR', displayCurrency, usdToEur),
       currentPct: lastDay?.pct || 0,
+      currentPctPortfolio: lastDay?.pctPortfolio || 0,
+      currentPctLiquidity: lastDay?.pctLiquidity || 0,
       currentOpenCount: lastDay?.activeCount || 0,
       daysWithExposurePct: totalDays > 0 ? (daysWithExposure / totalDays) * 100 : 0
     }

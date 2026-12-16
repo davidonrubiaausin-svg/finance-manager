@@ -7,9 +7,17 @@ export const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 export const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.16.2',
+    dateCet: '16/12/2026 11:10 CET',
+    commit: 'pendiente',
+    area: 'Opciones · Capital en Riesgo vs Liquidez',
+    summary: 'Añadido modo "% s/ Liquidez" con línea de referencia 100 % Cash-Secured y doble ratio en tooltip',
+    details: 'La gráfica de Capital en Riesgo en Opciones permite alternar entre "% s/ Cartera" y "% s/ Liquidez", trazando la referencia del 100 % de liquidez (límite Cash-Secured frente a uso de margen) y mostrando ambos ratios en las tarjetas resumen y en el tooltip interactivo.'
+  },
+  {
     version: '2026.12.16.1',
     dateCet: '16/12/2026 10:55 CET',
-    commit: 'pendiente',
+    commit: 'f64130a',
     area: 'Opciones · Gráfica Capital en Riesgo',
     summary: 'Nueva gráfica histórica de Capital en Riesgo (% sobre cartera) desde la 1ª operación de Option Tracker',
     details: 'Barrido diario exacto desde la primera Open date (Col. B) hasta hoy con vista Semanal ponderada por días (por defecto) + línea de pico máximo semanal, selector Diaria / Mensual, cambio Total (Col. Z) vs Excl. Covered Calls (Col. AA), media histórica y tooltip interactivo con subyacentes activos.'

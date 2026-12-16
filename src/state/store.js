@@ -197,6 +197,7 @@ export function createStore() {
     optRiskChart: {
       granularity: 'WEEKLY', // 'WEEKLY' | 'DAILY' | 'MONTHLY'
       riskMode: 'TOTAL', // 'TOTAL' (Col Z) | 'EXCL_CC' (Col AA)
+      baseMode: 'PORTFOLIO', // 'PORTFOLIO' | 'LIQUIDITY'
       showPeak: true
     },
     dividendsFilter: {

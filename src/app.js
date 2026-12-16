@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.16.1';
+const APP_BUILD_VERSION = '2026.12.16.2';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -1446,6 +1446,14 @@ export function initPatrimonioApp(mountNode) {
     }
 
     // Opciones
+    if (action === 'set-opt-risk-base') {
+      const base = actionEl.getAttribute('data-base') === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+      store.updateUi((u) => {
+        u.optRiskChart = { ...(u.optRiskChart || {}), baseMode: base };
+      });
+      return;
+    }
+
     if (action === 'set-opt-risk-granularity') {
       const gran = actionEl.getAttribute('data-granularity') || 'WEEKLY';
       store.updateUi((u) => {
