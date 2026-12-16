@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.16.2';
+const APP_BUILD_VERSION = '2026.12.16.3';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -1446,6 +1446,46 @@ export function initPatrimonioApp(mountNode) {
     }
 
     // Opciones
+    if (action === 'toggle-opt-section') {
+      hideTooltip();
+      const sec = actionEl.getAttribute('data-section');
+      if (sec) {
+        store.updateUi((u) => {
+          const cur = u.optCollapsed || { risk: false, underlying: false, list: false };
+          u.optCollapsed = { ...cur, [sec]: !cur[sec] };
+          if (sec === 'list' && !cur[sec] && u.openDropdown === 'opt-columns') {
+            u.openDropdown = null;
+          }
+        });
+      }
+      return;
+    }
+
+    if (action === 'set-opt-risk-period') {
+      const period = actionEl.getAttribute('data-period') === 'CUSTOM' ? 'CUSTOM' : 'ALL';
+      store.updateUi((u) => {
+        const cur = u.optRiskChart || {};
+        u.optRiskChart = {
+          ...cur,
+          periodMode: period,
+          customStart: cur.customStart && cur.customStart >= '2026-09-15' ? cur.customStart : '2026-09-15'
+        };
+      });
+      return;
+    }
+
+    if (action === 'reset-opt-risk-custom-dates') {
+      store.updateUi((u) => {
+        u.optRiskChart = {
+          ...(u.optRiskChart || {}),
+          periodMode: 'CUSTOM',
+          customStart: '2026-09-15',
+          customEnd: null
+        };
+      });
+      return;
+    }
+
     if (action === 'set-opt-risk-base') {
       const base = actionEl.getAttribute('data-base') === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
       store.updateUi((u) => {
@@ -1639,6 +1679,27 @@ export function initPatrimonioApp(mountNode) {
 
     if (el.id === 'income-ref-year-select') {
       store.updateData((d) => { d.meta.incomeRefYear = el.value; });
+      return;
+    }
+
+    if (el.id === 'opt-risk-custom-start') {
+      const chosen = el.value && el.value >= '2026-09-15' ? el.value : '2026-09-15';
+      store.updateUi((u) => {
+        const cur = u.optRiskChart || {};
+        const nextEnd = cur.customEnd && cur.customEnd < chosen ? chosen : cur.customEnd;
+        u.optRiskChart = { ...cur, periodMode: 'CUSTOM', customStart: chosen, customEnd: nextEnd };
+      });
+      return;
+    }
+
+    if (el.id === 'opt-risk-custom-end') {
+      const chosen = el.value && el.value >= '2026-09-15' ? el.value : null;
+      store.updateUi((u) => {
+        const cur = u.optRiskChart || {};
+        const curStart = cur.customStart && cur.customStart >= '2026-09-15' ? cur.customStart : '2026-09-15';
+        const safeEnd = chosen && chosen < curStart ? curStart : chosen;
+        u.optRiskChart = { ...cur, periodMode: 'CUSTOM', customStart: curStart, customEnd: safeEnd };
+      });
       return;
     }
 

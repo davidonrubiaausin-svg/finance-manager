@@ -2508,9 +2508,18 @@ function getIsoWeekLabel(isoDate) {
  * - 'TOTAL': Columna Z (Capital at risk total)
  * - 'EXCL_CC': Columna AA (Capital at risk excl. Covered Calls)
  */
+const OPTIONS_RISK_CUSTOM_MIN_DATE = '2026-09-15';
 function computeOptionsRiskExposureSeries(
   state,
-  { granularity = 'WEEKLY', riskMode = 'TOTAL', baseMode = 'PORTFOLIO', refDateIso = null } = {}
+  {
+    granularity = 'WEEKLY',
+    riskMode = 'TOTAL',
+    baseMode = 'PORTFOLIO',
+    periodMode = 'ALL',
+    customStart = OPTIONS_RISK_CUSTOM_MIN_DATE,
+    customEnd = null,
+    refDateIso = null
+  } = {}
 ) {
   const usdToEur = Number(state?.meta?.usdToEur) || 0.92421;
   const displayCurrency = state?.meta?.displayCurrency || 'EUR';
@@ -2526,6 +2535,7 @@ function computeOptionsRiskExposureSeries(
   const liquidityDisplay = convertCurrency(liquidityEur, 'EUR', displayCurrency, usdToEur);
 
   const normalizedBase = baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+  const normalizedPeriod = periodMode === 'CUSTOM' ? 'CUSTOM' : 'ALL';
   const denomEur = normalizedBase === 'LIQUIDITY' ? liquidityEur : netWorthEur;
   const denomDisplay = normalizedBase === 'LIQUIDITY' ? liquidityDisplay : netWorthDisplay;
 
@@ -2596,7 +2606,10 @@ function computeOptionsRiskExposureSeries(
       granularity,
       riskMode,
       baseMode: normalizedBase,
+      periodMode: normalizedPeriod,
       firstDate: null,
+      windowStartDate: null,
+      windowEndDate: todayIso,
       endDate: todayIso,
       totalDays: 0,
       netWorthEur,
@@ -2627,14 +2640,28 @@ function computeOptionsRiskExposureSeries(
     };
   }
 
-  // Barrido diario exacto desde la primera operación hasta hoy
+  // Ventana temporal: completa desde 1ª operación o periodo concreto desde 15/09/2026
+  const customFloorNum = isoDateToUtcDayNum(OPTIONS_RISK_CUSTOM_MIN_DATE);
+  let windowStartNum = minStartNum;
+  let windowEndNum = todayNum;
+
+  if (normalizedPeriod === 'CUSTOM') {
+    const reqStartNum = isoDateToUtcDayNum(customStart);
+    const reqEndNum = isoDateToUtcDayNum(customEnd);
+    windowStartNum = reqStartNum !== null ? Math.max(customFloorNum, reqStartNum) : customFloorNum;
+    windowEndNum = reqEndNum !== null ? Math.min(todayNum, reqEndNum) : todayNum;
+    if (windowStartNum > todayNum) windowStartNum = todayNum;
+    if (windowEndNum < windowStartNum) windowEndNum = windowStartNum;
+  }
+
+  // Barrido diario exacto sobre la ventana elegida (conservando operaciones abiertas con anterioridad)
   const dailyRecords = [];
   let sumSelectedEur = 0;
   let maxPeakEur = 0;
-  let maxPeakDate = utcDayNumToIsoDate(minStartNum);
+  let maxPeakDate = utcDayNumToIsoDate(windowStartNum);
   let daysWithExposure = 0;
 
-  for (let dNum = minStartNum; dNum <= todayNum; dNum++) {
+  for (let dNum = windowStartNum; dNum <= windowEndNum; dNum++) {
     let dayTotalEur = 0;
     let dayExclCcEur = 0;
     let activeCount = 0;
@@ -2661,7 +2688,7 @@ function computeOptionsRiskExposureSeries(
 
     sumSelectedEur += selectedEur;
     if (selectedEur > 0) daysWithExposure += 1;
-    if (selectedEur >= maxPeakEur && (selectedEur > maxPeakEur || dNum === minStartNum)) {
+    if (selectedEur >= maxPeakEur && (selectedEur > maxPeakEur || dNum === windowStartNum)) {
       maxPeakEur = selectedEur;
       maxPeakDate = dateIso;
     }
@@ -2811,7 +2838,10 @@ function computeOptionsRiskExposureSeries(
     granularity,
     riskMode,
     baseMode: normalizedBase,
+    periodMode: normalizedPeriod,
     firstDate: utcDayNumToIsoDate(minStartNum),
+    windowStartDate: utcDayNumToIsoDate(windowStartNum),
+    windowEndDate: utcDayNumToIsoDate(windowEndNum),
     endDate: todayIso,
     totalDays,
     netWorthEur,
@@ -3615,9 +3645,17 @@ const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.16.3',
+    dateCet: '16/12/2026 11:20 CET',
+    commit: 'pendiente',
+    area: 'Opciones · Bloques contraíbles y Periodo concreto',
+    summary: 'Botón contraer/expandir en los 3 bloques de Opciones + selector de periodo concreto desde 15/09/2026',
+    details: 'Añadido botón superior derecho para contraer/expandir Capital en Riesgo, Primas por Subyacente y Listado Completo de Operaciones (dejando visible solo su título), junto con el selector "Periodo concreto" en la gráfica de Capital en Riesgo con fechas personalizables a partir del 15/09/2026.'
+  },
+  {
     version: '2026.12.16.2',
     dateCet: '16/12/2026 11:10 CET',
-    commit: 'pendiente',
+    commit: 'd18349e',
     area: 'Opciones · Capital en Riesgo vs Liquidez',
     summary: 'Añadido modo "% s/ Liquidez" con línea de referencia 100 % Cash-Secured y doble ratio en tooltip',
     details: 'La gráfica de Capital en Riesgo en Opciones permite alternar entre "% s/ Cartera" y "% s/ Liquidez", trazando la referencia del 100 % de liquidez (límite Cash-Secured frente a uso de margen) y mostrando ambos ratios en las tarjetas resumen y en el tooltip interactivo.'
@@ -4672,7 +4710,15 @@ function createStore() {
       granularity: 'WEEKLY', // 'WEEKLY' | 'DAILY' | 'MONTHLY'
       riskMode: 'TOTAL', // 'TOTAL' (Col Z) | 'EXCL_CC' (Col AA)
       baseMode: 'PORTFOLIO', // 'PORTFOLIO' | 'LIQUIDITY'
+      periodMode: 'ALL', // 'ALL' | 'CUSTOM'
+      customStart: '2026-09-15',
+      customEnd: null,
       showPeak: true
+    },
+    optCollapsed: {
+      risk: false,
+      underlying: false,
+      list: false
     },
     dividendsFilter: {
       month: 'ALL',
@@ -8487,20 +8533,52 @@ function renderOptionsView(data, ui) {
   const optSort = ui.optSort || { key: null, dir: 'asc' };
   const sortedRows = sortOptionRows(filteredRows, optSort);
 
-  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', baseMode: 'PORTFOLIO', showPeak: true };
+  const collapsed = ui.optCollapsed || { risk: false, underlying: false, list: false };
+  const riskCfg = ui.optRiskChart || {
+    granularity: 'WEEKLY',
+    riskMode: 'TOTAL',
+    baseMode: 'PORTFOLIO',
+    periodMode: 'ALL',
+    customStart: OPTIONS_RISK_CUSTOM_MIN_DATE,
+    customEnd: null,
+    showPeak: true
+  };
   const isLiqBase = riskCfg.baseMode === 'LIQUIDITY';
+  const isCustomPeriod = riskCfg.periodMode === 'CUSTOM';
   const riskSeries = computeOptionsRiskExposureSeries(data, {
     granularity: riskCfg.granularity || 'WEEKLY',
     riskMode: riskCfg.riskMode || 'TOTAL',
-    baseMode: isLiqBase ? 'LIQUIDITY' : 'PORTFOLIO'
+    baseMode: isLiqBase ? 'LIQUIDITY' : 'PORTFOLIO',
+    periodMode: isCustomPeriod ? 'CUSTOM' : 'ALL',
+    customStart: riskCfg.customStart || OPTIONS_RISK_CUSTOM_MIN_DATE,
+    customEnd: riskCfg.customEnd || null
   });
   const riskSum = riskSeries.summary;
   const riskPrimaryColor = isLiqBase ? '#17b8c8' : '#f59e0b';
+  const customStartVal = riskCfg.customStart && riskCfg.customStart >= OPTIONS_RISK_CUSTOM_MIN_DATE
+    ? riskCfg.customStart
+    : OPTIONS_RISK_CUSTOM_MIN_DATE;
+  const customEndVal = riskCfg.customEnd && riskCfg.customEnd <= riskSeries.endDate
+    ? riskCfg.customEnd
+    : riskSeries.endDate;
   const granLabels = [
     { id: 'WEEKLY', label: 'Semanal (Pond.)' },
     { id: 'DAILY', label: 'Diaria' },
     { id: 'MONTHLY', label: 'Mensual (Pond.)' }
   ];
+
+  const renderCollapseBtn = (sectionKey, isClosed) => `
+    <button
+      type="button"
+      class="ag-btn py-1 px-2.5 text-xs shrink-0"
+      data-action="toggle-opt-section"
+      data-section="${sectionKey}"
+      aria-expanded="${isClosed ? 'false' : 'true'}"
+      title="${isClosed ? 'Expandir bloque' : 'Contraer bloque'}"
+    >
+      <span>${isClosed ? '▾ Expandir' : '▴ Contraer'}</span>
+    </button>
+  `;
 
   return `
     <div class="space-y-5">
@@ -8580,334 +8658,438 @@ function renderOptionsView(data, ui) {
         </div>
       </div>
 
-      <!-- Nueva Gráfica: Evolución Histórica del Capital en Riesgo en Opciones (% sobre Cartera o Liquidez) -->
+      <!-- 1) Capital en Riesgo en Opciones (% sobre Cartera o Liquidez) -->
       <div class="ag-card" id="opt-risk-exposure-card">
-        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
-          <div>
+        <div class="flex items-center justify-between gap-3 ${collapsed.risk ? '' : 'mb-3'}">
+          <h3 class="text-base font-semibold m-0">
+            Capital en Riesgo en Opciones (${isLiqBase ? '% sobre Liquidez' : '% sobre Cartera'})
+          </h3>
+          ${renderCollapseBtn('risk', Boolean(collapsed.risk))}
+        </div>
+        ${
+          collapsed.risk
+            ? ''
+            : `
+          <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                ${
+                  riskSeries.windowStartDate
+                    ? `<span class="ag-badge ${isLiqBase ? 'ag-badge-info' : 'ag-badge-amber'}">${
+                        isCustomPeriod
+                          ? `${formatDateEU(riskSeries.windowStartDate)} → ${formatDateEU(riskSeries.windowEndDate)}`
+                          : `Desde ${formatDateEU(riskSeries.firstDate)}`
+                      }</span>`
+                    : ''
+                }
+              </div>
+              <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
+                ${
+                  riskSeries.points.length
+                    ? `Calculado día a día desde tu Excel "Tracker Options" (${riskSeries.totalDays} días) · ${
+                        isLiqBase
+                          ? `Ref. Liquidez total: ${formatCurrencyEU(riskSeries.liquidityDisplay, globalCur)} (≤ 100 % = Cash-Secured)`
+                          : `Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
+                      }`
+                    : 'Sube tu Excel "Tracker Options" para calcular la exposición histórica de capital en riesgo'
+                }
+              </p>
+            </div>
             <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-base font-semibold m-0">
-                Capital en Riesgo en Opciones (${isLiqBase ? '% sobre Liquidez' : '% sobre Cartera'})
-              </h3>
-              ${
-                riskSeries.firstDate
-                  ? `<span class="ag-badge ${isLiqBase ? 'ag-badge-info' : 'ag-badge-amber'}">Desde ${formatDateEU(riskSeries.firstDate)}</span>`
-                  : ''
-              }
-            </div>
-            <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
-              ${
-                riskSeries.points.length
-                  ? `Calculado día a día desde la 1ª operación del Excel "Tracker Options" (${riskSeries.totalDays} días) · ${
-                      isLiqBase
-                        ? `Ref. Liquidez total: ${formatCurrencyEU(riskSeries.liquidityDisplay, globalCur)} (≤ 100 % = Cash-Secured)`
-                        : `Ref. Patrimonio Neto: ${formatCurrencyEU(riskSeries.netWorthDisplay, globalCur)}`
-                    }`
-                  : 'Sube tu Excel "Tracker Options" para calcular la exposición histórica de capital en riesgo'
-              }
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <!-- Selector de referencia: Cartera Total vs Liquidez únicamente -->
-            <div class="ag-seg-group" role="group" aria-label="Base de comparación del capital en riesgo">
-              <button
-                type="button"
-                class="ag-seg-btn ${!isLiqBase ? 'active' : ''}"
-                data-action="set-opt-risk-base"
-                data-base="PORTFOLIO"
-                title="Porcentaje de capital en riesgo respecto al Patrimonio Neto Total"
-              >
-                % s/ Cartera
-              </button>
-              <button
-                type="button"
-                class="ag-seg-btn ${isLiqBase ? 'active' : ''}"
-                data-action="set-opt-risk-base"
-                data-base="LIQUIDITY"
-                title="Porcentaje de capital en riesgo respecto a tu Liquidez únicamente (≤ 100 % cubierto en efectivo)"
-              >
-                % s/ Liquidez
-              </button>
-            </div>
-
-            <!-- Selector de granularidad: Semanal ponderado por días (recomendado) / Diaria / Mensual ponderado -->
-            <div class="ag-seg-group" role="group" aria-label="Granularidad capital en riesgo">
-              ${granLabels
-                .map(
-                  (g) => `
+              <!-- Selector de referencia: Cartera Total vs Liquidez únicamente -->
+              <div class="ag-seg-group" role="group" aria-label="Base de comparación del capital en riesgo">
                 <button
                   type="button"
-                  class="ag-seg-btn ${riskCfg.granularity === g.id ? 'active' : ''}"
-                  data-action="set-opt-risk-granularity"
-                  data-granularity="${g.id}"
+                  class="ag-seg-btn ${!isLiqBase ? 'active' : ''}"
+                  data-action="set-opt-risk-base"
+                  data-base="PORTFOLIO"
+                  title="Porcentaje de capital en riesgo respecto al Patrimonio Neto Total"
                 >
-                  ${g.label}
+                  % s/ Cartera
                 </button>
-              `
-                )
-                .join('')}
-            </div>
+                <button
+                  type="button"
+                  class="ag-seg-btn ${isLiqBase ? 'active' : ''}"
+                  data-action="set-opt-risk-base"
+                  data-base="LIQUIDITY"
+                  title="Porcentaje de capital en riesgo respecto a tu Liquidez únicamente (≤ 100 % cubierto en efectivo)"
+                >
+                  % s/ Liquidez
+                </button>
+              </div>
 
-            <!-- Selector de métrica Excel: Columna Z (Total) vs Columna AA (Excl. Covered Calls) -->
-            <div class="ag-seg-group" role="group" aria-label="Tipo de capital en riesgo">
-              <button
-                type="button"
-                class="ag-seg-btn ${riskCfg.riskMode !== 'EXCL_CC' ? 'active' : ''}"
-                data-action="set-opt-risk-mode"
-                data-mode="TOTAL"
-                title="Incluye todas las operaciones (Columna Z del Excel)"
-              >
-                Total (Col. Z)
-              </button>
-              <button
-                type="button"
-                class="ag-seg-btn ${riskCfg.riskMode === 'EXCL_CC' ? 'active' : ''}"
-                data-action="set-opt-risk-mode"
-                data-mode="EXCL_CC"
-                title="Excluye Covered Calls al estar respaldadas por acciones en cartera (Columna AA del Excel)"
-              >
-                Excl. Covered Calls
-              </button>
-            </div>
+              <!-- Selector de granularidad: Semanal ponderado / Diaria / Mensual ponderado -->
+              <div class="ag-seg-group" role="group" aria-label="Granularidad capital en riesgo">
+                ${granLabels
+                  .map(
+                    (g) => `
+                  <button
+                    type="button"
+                    class="ag-seg-btn ${riskCfg.granularity === g.id ? 'active' : ''}"
+                    data-action="set-opt-risk-granularity"
+                    data-granularity="${g.id}"
+                  >
+                    ${g.label}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
 
-            ${
-              riskCfg.granularity !== 'DAILY'
-                ? `
-              <button
-                type="button"
-                class="ag-btn py-1 px-2.5 text-xs"
-                data-action="toggle-opt-risk-peak"
-                style="opacity:${riskCfg.showPeak ? '1' : '0.48'};border-color:${riskCfg.showPeak ? '#ef4444' : 'var(--ag-border)'}"
-                title="Mostrar u ocultar el pico máximo diario alcanzado dentro de cada semana/mes"
-              >
-                <span style="width:8px;height:8px;border-radius:50%;background:#ef4444;display:inline-block"></span>
-                <span>Pico máx.</span>
-              </button>
-            `
-                : ''
-            }
-          </div>
-        </div>
+              <!-- Selector de periodo: Todo vs Periodo concreto (desde 15/09/2026) -->
+              <div class="ag-seg-group" role="group" aria-label="Periodo temporal capital en riesgo">
+                <button
+                  type="button"
+                  class="ag-seg-btn ${!isCustomPeriod ? 'active' : ''}"
+                  data-action="set-opt-risk-period"
+                  data-period="ALL"
+                  title="Mostrar histórico completo desde la primera operación"
+                >
+                  Todo
+                </button>
+                <button
+                  type="button"
+                  class="ag-seg-btn ${isCustomPeriod ? 'active' : ''}"
+                  data-action="set-opt-risk-period"
+                  data-period="CUSTOM"
+                  title="Elegir un periodo concreto de fechas a partir del 15/09/2026"
+                >
+                  Periodo concreto
+                </button>
+              </div>
 
-        <!-- Mini KPIs de resumen del histórico de riesgo -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
-            <div class="text-base font-bold tabular-nums mt-0.5" style="color:${riskPrimaryColor}">
-              ${formatPctEU(riskSum.avgPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.avgRiskDisplay, globalCur)})</span>
-            </div>
-            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.avgPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.avgPctLiquidity, 1) : '—'}`} · ${formatPctEU(riskSum.daysWithExposurePct, 0)} días con riesgo
-            </div>
-          </div>
+              <!-- Selector de métrica Excel: Columna Z (Total) vs Columna AA (Excl. Covered Calls) -->
+              <div class="ag-seg-group" role="group" aria-label="Tipo de capital en riesgo">
+                <button
+                  type="button"
+                  class="ag-seg-btn ${riskCfg.riskMode !== 'EXCL_CC' ? 'active' : ''}"
+                  data-action="set-opt-risk-mode"
+                  data-mode="TOTAL"
+                  title="Incluye todas las operaciones (Columna Z del Excel)"
+                >
+                  Total (Col. Z)
+                </button>
+                <button
+                  type="button"
+                  class="ag-seg-btn ${riskCfg.riskMode === 'EXCL_CC' ? 'active' : ''}"
+                  data-action="set-opt-risk-mode"
+                  data-mode="EXCL_CC"
+                  title="Excluye Covered Calls al estar respaldadas por acciones en cartera (Columna AA del Excel)"
+                >
+                  Excl. Covered Calls
+                </button>
+              </div>
 
-          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
-            <div class="text-base font-bold tabular-nums mt-0.5" style="color:var(--ag-negative)">
-              ${formatPctEU(riskSum.maxPeakPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.maxPeakDisplay, globalCur)})</span>
-            </div>
-            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}${isLiqBase ? ` · s/ Cartera: ${formatPctEU(riskSum.maxPeakPctPortfolio, 1)}` : (riskSeries.liquidityEur > 0 ? ` · s/ Liquidez: ${formatPctEU(riskSum.maxPeakPctLiquidity, 1)}` : '')}
-            </div>
-          </div>
-
-          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="text-xs" style="color:var(--ag-text-secondary)">Exposición actual hoy (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
-            <div class="text-base font-bold tabular-nums mt-0.5">
-              ${formatPctEU(riskSum.currentPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.currentDisplay, globalCur)})</span>
-            </div>
-            <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} · ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.currentPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.currentPctLiquidity, 1) : '—'}`}
-            </div>
-          </div>
-        </div>
-
-        <div id="options-risk-chart" class="w-full"></div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px]" style="color:var(--ag-text-muted)">
-          <div class="flex flex-wrap items-center gap-3">
-            <span><span style="color:${riskPrimaryColor}">▬</span> ${riskCfg.granularity === 'DAILY' ? `Exposición diaria (% ${isLiqBase ? 'liquidez' : 'cartera'})` : `Media ponderada (% ${isLiqBase ? 'liquidez' : 'cartera'})`}</span>
-            ${riskCfg.granularity !== 'DAILY' && riskCfg.showPeak ? '<span><span style="color:#ef4444">┄</span> Pico máximo diario del periodo</span>' : ''}
-            ${isLiqBase ? '<span><span style="color:#22c58b">┄</span> 100 % Liquidez (Cash-Secured)</span>' : ''}
-            <span><span style="color:#2b8ff3">┄</span> Media histórica</span>
-          </div>
-          <span>Pasa el cursor o toca la gráfica para inspeccionar ambos ratios y subyacentes</span>
-        </div>
-      </div>
-
-      <!-- Gráfico de Estadísticas por Subyacente (una columna vertical, numerada y ordenada de mayor a menor) -->
-      <div class="ag-card" id="opt-underlying-card">
-        <div class="mb-3">
-          <h3 class="text-base font-semibold m-0">Primas Generadas por Subyacente (Filtro activo)</h3>
-          <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">Ordenadas de mayor a menor · Pasa el cursor sobre cada barra para ver importe bruto y neto (tipo efectivo ${formatPctEU(effectiveRate, 2, true)})</p>
-        </div>
-        <div class="space-y-2.5" id="opt-underlying-list">
-          ${tickerRank
-            .map((t, idx) => {
-              const rankNum = idx + 1;
-              const color = t.valDisplay >= 0 ? DISTRIBUTION_PALETTE[idx % DISTRIBUTION_PALETTE.length] : 'var(--ag-negative)';
-              const widthPct = Math.min(100, (Math.abs(t.valDisplay) / maxTickerVal) * 100);
-              const tip = escapeAttr(`
-                <div style="font-weight:600">#${rankNum} · Subyacente: ${t.ticker}</div>
-                <div style="margin-top:3px">P&amp;L Bruto: <strong class="tabular-nums">${formatCurrencyEU(t.valDisplay, globalCur, 2, true)}</strong></div>
-                <div>P&amp;L Neto (-${formatPctEU(effectiveRate, 2, true)} IRPF): <strong class="tabular-nums" style="color:var(--ag-positive)">${formatCurrencyEU(t.netDisplay, globalCur, 2, true)}</strong></div>
-              `);
-              return `
-                <div data-tooltip-html="${tip}" data-opt-rank-row="${rankNum}" class="flex items-center gap-3 cursor-pointer">
-                  <span class="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold tabular-nums shrink-0" style="background:var(--ag-surface-2);color:var(--ag-text-secondary);border:1px solid var(--ag-border)">${rankNum}</span>
-                  <div class="flex-1 min-w-0">
-                    <div class="flex items-center justify-between text-xs mb-1 gap-2">
-                      <span class="font-semibold">${t.ticker}</span>
-                      <span class="tabular-nums font-medium">${formatCurrencyEU(t.valDisplay, globalCur, 2, true)} <span style="color:var(--ag-text-muted)">(Neto: ${formatCurrencyEU(t.netDisplay, globalCur)})</span></span>
-                    </div>
-                    <div class="w-full h-2 rounded-full overflow-hidden" style="background:var(--ag-surface-2)">
-                      <div style="width:${widthPct.toFixed(1)}%;background:${color};height:100%"></div>
-                    </div>
-                  </div>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-      </div>
-
-      <!-- Barra de Filtros, Selector de Columnas y Tick de Visualización Móvil -->
-      <div class="ag-card">
-        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div class="flex flex-wrap items-center gap-2">
-            <!-- Filtro por Mes -->
-            <select id="opt-filter-month" class="ag-select text-xs" aria-label="Filtrar opciones por mes">
-              <option value="ALL" ${flt.month === 'ALL' ? 'selected' : ''}>Mes: Todos (${allRows.length})</option>
-              ${months.map((m) => `<option value="${m}" ${flt.month === m ? 'selected' : ''}>${formatMonthLabelEU(m)}</option>`).join('')}
-            </select>
-
-            <!-- Filtro por Acción (Ticker) -->
-            <select id="opt-filter-ticker" class="ag-select text-xs" aria-label="Filtrar opciones por acción">
-              <option value="ALL" ${flt.ticker === 'ALL' ? 'selected' : ''}>Acción: Todas</option>
-              ${tickers.map((tk) => `<option value="${escapeAttr(tk)}" ${flt.ticker === tk ? 'selected' : ''}>${tk}</option>`).join('')}
-            </select>
-
-            <!-- Filtro por Estrategia -->
-            <select id="opt-filter-strategy" class="ag-select text-xs" aria-label="Filtrar opciones por estrategia">
-              <option value="ALL" ${flt.strategy === 'ALL' ? 'selected' : ''}>Estrategia: Todas</option>
-              ${strategies.map((st) => `<option value="${escapeAttr(st)}" ${flt.strategy === st ? 'selected' : ''}>${st}</option>`).join('')}
-            </select>
-
-            <!-- Filtro Estado -->
-            <select id="opt-filter-status" class="ag-select text-xs" aria-label="Filtrar opciones por estado">
-              <option value="ALL" ${flt.status === 'ALL' ? 'selected' : ''}>Estado: Todas</option>
-              <option value="CLOSED_EXPIRED" ${flt.status === 'CLOSED_EXPIRED' ? 'selected' : ''}>Cerradas / Expiradas</option>
-              <option value="OPEN" ${flt.status === 'OPEN' ? 'selected' : ''}>Abiertas</option>
-            </select>
-
-            ${
-              flt.month !== 'ALL' || flt.ticker !== 'ALL' || flt.strategy !== 'ALL' || flt.status !== 'ALL'
-                ? `<button type="button" class="ag-btn text-xs" data-action="reset-options-filters">Limpiar filtros</button>`
-                : ''
-            }
-          </div>
-
-          <div class="flex flex-wrap items-center gap-3">
-            <!-- Tick de Visualización Móvil (filtra las 5 columnas más relevantes) -->
-            <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 5 columnas más relevantes para lectura móvil">
-              <input type="checkbox" data-action="toggle-options-mobile" ${mobileView ? 'checked' : ''}/>
-              <span>Visualización móvil</span>
-            </label>
-
-            <!-- Desplegable Activar / Desactivar Columnas -->
-            <div class="ag-dropdown-wrap">
-              <button type="button" class="ag-btn" data-action="toggle-dropdown" data-dropdown-id="opt-columns">
-                <span>Columnas (${activeCols.length}/${allCols.length}${mobileView ? ' · Móvil' : ''})</span>
-                <span>▾</span>
-              </button>
               ${
-                ui.openDropdown === 'opt-columns'
+                riskCfg.granularity !== 'DAILY'
                   ? `
-                <div class="ag-dropdown-panel">
-                  <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2" style="border-bottom:1px solid var(--ag-border)">
-                    <span class="text-xs font-semibold">Columnas Tracker Options</span>
-                    <div class="flex items-center gap-2">
-                      <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-primary)" data-action="opt-cols-preset" data-preset="ALL">Todas (41)</button>
-                      <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="opt-cols-preset" data-preset="DEFAULT">Estándar</button>
-                      <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="opt-cols-preset" data-preset="COMPACT">Esenciales</button>
-                    </div>
-                  </div>
-                  <div class="space-y-1.5">
-                    ${allCols
-                      .map(
-                        ([colKey, colLabel]) => `
-                      <label class="flex items-center gap-2 text-xs py-1 px-1.5 rounded cursor-pointer" style="background:var(--ag-surface-2)">
-                        <input type="checkbox" data-action="opt-toggle-col" data-col="${colKey}" ${effectiveVisibleSet.has(colKey) ? 'checked' : ''}/>
-                        <span class="truncate"><strong style="color:var(--ag-text-muted)">${colKey}</strong> · ${colLabel.replace(/\n/g, ' ')}</span>
-                      </label>
-                    `
-                      )
-                      .join('')}
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  class="ag-btn py-1 px-2.5 text-xs"
+                  data-action="toggle-opt-risk-peak"
+                  style="opacity:${riskCfg.showPeak ? '1' : '0.48'};border-color:${riskCfg.showPeak ? '#ef4444' : 'var(--ag-border)'}"
+                  title="Mostrar u ocultar el pico máximo diario alcanzado dentro de cada semana/mes"
+                >
+                  <span style="width:8px;height:8px;border-radius:50%;background:#ef4444;display:inline-block"></span>
+                  <span>Pico máx.</span>
+                </button>
               `
                   : ''
               }
             </div>
           </div>
-        </div>
 
-        <div class="ag-table-wrap">
-          <table class="ag-table">
-            <thead>
-              <tr>
-                ${activeCols
-                  .map(([colKey, colLabel]) => {
-                    const cleanLabel = colLabel.replace(/\n/g, ' ');
-                    const isSorted = optSort.key === colKey;
-                    const sortIcon = isSorted ? (optSort.dir === 'asc' ? '▲' : '▼') : '⇅';
-                    const ariaSort = isSorted ? (optSort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
-                    return `
-                      <th
-                        class="${isNumericOptCol(colKey) ? 'num' : ''} ag-sortable ${isSorted ? 'is-sorted' : ''}"
-                        data-action="sort-opt-column"
-                        data-col="${colKey}"
-                        aria-sort="${ariaSort}"
-                        title="Haz clic para ordenar por ${escapeAttr(cleanLabel)} (ascendente / descendente)"
-                      >
-                        <span class="inline-flex items-center gap-1">${cleanLabel}<span style="font-size:10px;opacity:${isSorted ? '1' : '0.42'}">${sortIcon}</span></span>
-                      </th>
-                    `;
-                  })
-                  .join('')}
-              </tr>
-            </thead>
-            <tbody>
-              ${
-                sortedRows.length
-                  ? sortedRows
-                      .map(
-                        (row) => `
-                  <tr>
-                    ${activeCols
-                      .map(
-                        ([colKey]) =>
-                          `<td class="${isNumericOptCol(colKey) ? 'num' : ''}">${formatOptionCell(colKey, row[colKey])}</td>`
-                      )
-                      .join('')}
-                  </tr>
-                `
-                      )
-                      .join('')
-                  : `<tr><td colspan="${Math.max(1, activeCols.length)}" class="text-center py-8 text-xs" style="color:var(--ag-text-muted)">No hay operaciones que coincidan con los filtros seleccionados.</td></tr>`
-              }
-            </tbody>
-          </table>
+          ${
+            isCustomPeriod
+              ? `
+            <div class="flex flex-wrap items-center gap-2.5 p-2.5 rounded-lg mb-3 text-xs" id="opt-risk-custom-period-bar" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <span class="font-medium" style="color:var(--ag-text-secondary)">Periodo concreto (mín. 15/09/2026):</span>
+              <label class="inline-flex items-center gap-1.5">
+                <span style="color:var(--ag-text-muted)">Desde</span>
+                <input
+                  type="date"
+                  id="opt-risk-custom-start"
+                  class="ag-input py-1 px-2 text-xs tabular-nums"
+                  min="${OPTIONS_RISK_CUSTOM_MIN_DATE}"
+                  max="${riskSeries.endDate}"
+                  value="${customStartVal}"
+                />
+              </label>
+              <label class="inline-flex items-center gap-1.5">
+                <span style="color:var(--ag-text-muted)">Hasta</span>
+                <input
+                  type="date"
+                  id="opt-risk-custom-end"
+                  class="ag-input py-1 px-2 text-xs tabular-nums"
+                  min="${OPTIONS_RISK_CUSTOM_MIN_DATE}"
+                  max="${riskSeries.endDate}"
+                  value="${customEndVal}"
+                />
+              </label>
+              <button
+                type="button"
+                class="ag-btn py-1 px-2 text-xs"
+                data-action="reset-opt-risk-custom-dates"
+                title="Restablecer periodo concreto del 15/09/2026 hasta hoy"
+              >
+                15/09/2026 → Hoy
+              </button>
+            </div>
+          `
+              : ''
+          }
+
+          <!-- Mini KPIs de resumen del histórico de riesgo -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+            <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div class="text-xs" style="color:var(--ag-text-secondary)">Media ponderada (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
+              <div class="text-base font-bold tabular-nums mt-0.5" style="color:${riskPrimaryColor}">
+                ${formatPctEU(riskSum.avgPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.avgRiskDisplay, globalCur)})</span>
+              </div>
+              <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+                ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.avgPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.avgPctLiquidity, 1) : '—'}`} · ${formatPctEU(riskSum.daysWithExposurePct, 0)} días con riesgo
+              </div>
+            </div>
+
+            <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div class="text-xs" style="color:var(--ag-text-secondary)">Pico máximo (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
+              <div class="text-base font-bold tabular-nums mt-0.5" style="color:var(--ag-negative)">
+                ${formatPctEU(riskSum.maxPeakPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.maxPeakDisplay, globalCur)})</span>
+              </div>
+              <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+                ${riskSum.maxPeakDate ? `Alcanzado el ${formatDateEU(riskSum.maxPeakDate)}` : 'Sin datos'}${isLiqBase ? ` · s/ Cartera: ${formatPctEU(riskSum.maxPeakPctPortfolio, 1)}` : (riskSeries.liquidityEur > 0 ? ` · s/ Liquidez: ${formatPctEU(riskSum.maxPeakPctLiquidity, 1)}` : '')}
+              </div>
+            </div>
+
+            <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div class="text-xs" style="color:var(--ag-text-secondary)">${isCustomPeriod && riskSeries.windowEndDate !== riskSeries.endDate ? `Exposición al ${formatDateEU(riskSeries.windowEndDate)}` : 'Exposición actual hoy'} (${isLiqBase ? 's/ Liquidez' : 's/ Cartera'})</div>
+              <div class="text-base font-bold tabular-nums mt-0.5">
+                ${formatPctEU(riskSum.currentPct, 1)} <span class="text-xs font-medium" style="color:var(--ag-text-secondary)">(${formatCurrencyEU(riskSum.currentDisplay, globalCur)})</span>
+              </div>
+              <div class="text-[11px] mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+                ${riskSum.currentOpenCount} ${riskSum.currentOpenCount === 1 ? 'operación activa' : 'operaciones activas'} · ${isLiqBase ? `s/ Cartera: ${formatPctEU(riskSum.currentPctPortfolio, 1)}` : `s/ Liquidez: ${riskSeries.liquidityEur > 0 ? formatPctEU(riskSum.currentPctLiquidity, 1) : '—'}`}
+              </div>
+            </div>
+          </div>
+
+          <div id="options-risk-chart" class="w-full"></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px]" style="color:var(--ag-text-muted)">
+            <div class="flex flex-wrap items-center gap-3">
+              <span><span style="color:${riskPrimaryColor}">▬</span> ${riskCfg.granularity === 'DAILY' ? `Exposición diaria (% ${isLiqBase ? 'liquidez' : 'cartera'})` : `Media ponderada (% ${isLiqBase ? 'liquidez' : 'cartera'})`}</span>
+              ${riskCfg.granularity !== 'DAILY' && riskCfg.showPeak ? '<span><span style="color:#ef4444">┄</span> Pico máximo diario del periodo</span>' : ''}
+              ${isLiqBase ? '<span><span style="color:#22c58b">┄</span> 100 % Liquidez (Cash-Secured)</span>' : ''}
+              <span><span style="color:#2b8ff3">┄</span> Media del periodo</span>
+            </div>
+            <span>Pasa el cursor o toca la gráfica para inspeccionar ambos ratios y subyacentes</span>
+          </div>
+        `
+        }
+      </div>
+
+      <!-- 2) Gráfico de Estadísticas por Subyacente (una columna vertical, numerada y ordenada de mayor a menor) -->
+      <div class="ag-card" id="opt-underlying-card">
+        <div class="flex items-center justify-between gap-3 ${collapsed.underlying ? '' : 'mb-3'}">
+          <h3 class="text-base font-semibold m-0">Primas Generadas por Subyacente (Filtro activo)</h3>
+          ${renderCollapseBtn('underlying', Boolean(collapsed.underlying))}
         </div>
+        ${
+          collapsed.underlying
+            ? ''
+            : `
+          <p class="text-xs m-0 mb-3" style="color:var(--ag-text-muted)">Ordenadas de mayor a menor · Pasa el cursor sobre cada barra para ver importe bruto y neto (tipo efectivo ${formatPctEU(effectiveRate, 2, true)})</p>
+          <div class="space-y-2.5" id="opt-underlying-list">
+            ${tickerRank
+              .map((t, idx) => {
+                const rankNum = idx + 1;
+                const color = t.valDisplay >= 0 ? DISTRIBUTION_PALETTE[idx % DISTRIBUTION_PALETTE.length] : 'var(--ag-negative)';
+                const widthPct = Math.min(100, (Math.abs(t.valDisplay) / maxTickerVal) * 100);
+                const tip = escapeAttr(`
+                  <div style="font-weight:600">#${rankNum} · Subyacente: ${t.ticker}</div>
+                  <div style="margin-top:3px">P&amp;L Bruto: <strong class="tabular-nums">${formatCurrencyEU(t.valDisplay, globalCur, 2, true)}</strong></div>
+                  <div>P&amp;L Neto (-${formatPctEU(effectiveRate, 2, true)} IRPF): <strong class="tabular-nums" style="color:var(--ag-positive)">${formatCurrencyEU(t.netDisplay, globalCur, 2, true)}</strong></div>
+                `);
+                return `
+                  <div data-tooltip-html="${tip}" data-opt-rank-row="${rankNum}" class="flex items-center gap-3 cursor-pointer">
+                    <span class="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold tabular-nums shrink-0" style="background:var(--ag-surface-2);color:var(--ag-text-secondary);border:1px solid var(--ag-border)">${rankNum}</span>
+                    <div class="flex-1 min-w-0">
+                      <div class="flex items-center justify-between text-xs mb-1 gap-2">
+                        <span class="font-semibold">${t.ticker}</span>
+                        <span class="tabular-nums font-medium">${formatCurrencyEU(t.valDisplay, globalCur, 2, true)} <span style="color:var(--ag-text-muted)">(Neto: ${formatCurrencyEU(t.netDisplay, globalCur)})</span></span>
+                      </div>
+                      <div class="w-full h-2 rounded-full overflow-hidden" style="background:var(--ag-surface-2)">
+                        <div style="width:${widthPct.toFixed(1)}%;background:${color};height:100%"></div>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        }
+      </div>
+
+      <!-- 3) Listado Completo de Operaciones (Filtros, Selector de Columnas, Visualización Móvil y Tabla) -->
+      <div class="ag-card" id="opt-list-card">
+        <div class="flex items-center justify-between gap-3 ${collapsed.list ? '' : 'mb-3'}">
+          <h3 class="text-base font-semibold m-0">Listado Completo de Operaciones</h3>
+          ${renderCollapseBtn('list', Boolean(collapsed.list))}
+        </div>
+        ${
+          collapsed.list
+            ? ''
+            : `
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div class="flex flex-wrap items-center gap-2">
+              <!-- Filtro por Mes -->
+              <select id="opt-filter-month" class="ag-select text-xs" aria-label="Filtrar opciones por mes">
+                <option value="ALL" ${flt.month === 'ALL' ? 'selected' : ''}>Mes: Todos (${allRows.length})</option>
+                ${months.map((m) => `<option value="${m}" ${flt.month === m ? 'selected' : ''}>${formatMonthLabelEU(m)}</option>`).join('')}
+              </select>
+
+              <!-- Filtro por Acción (Ticker) -->
+              <select id="opt-filter-ticker" class="ag-select text-xs" aria-label="Filtrar opciones por acción">
+                <option value="ALL" ${flt.ticker === 'ALL' ? 'selected' : ''}>Acción: Todas</option>
+                ${tickers.map((tk) => `<option value="${escapeAttr(tk)}" ${flt.ticker === tk ? 'selected' : ''}>${tk}</option>`).join('')}
+              </select>
+
+              <!-- Filtro por Estrategia -->
+              <select id="opt-filter-strategy" class="ag-select text-xs" aria-label="Filtrar opciones por estrategia">
+                <option value="ALL" ${flt.strategy === 'ALL' ? 'selected' : ''}>Estrategia: Todas</option>
+                ${strategies.map((st) => `<option value="${escapeAttr(st)}" ${flt.strategy === st ? 'selected' : ''}>${st}</option>`).join('')}
+              </select>
+
+              <!-- Filtro Estado -->
+              <select id="opt-filter-status" class="ag-select text-xs" aria-label="Filtrar opciones por estado">
+                <option value="ALL" ${flt.status === 'ALL' ? 'selected' : ''}>Estado: Todas</option>
+                <option value="CLOSED_EXPIRED" ${flt.status === 'CLOSED_EXPIRED' ? 'selected' : ''}>Cerradas / Expiradas</option>
+                <option value="OPEN" ${flt.status === 'OPEN' ? 'selected' : ''}>Abiertas</option>
+              </select>
+
+              ${
+                flt.month !== 'ALL' || flt.ticker !== 'ALL' || flt.strategy !== 'ALL' || flt.status !== 'ALL'
+                  ? `<button type="button" class="ag-btn text-xs" data-action="reset-options-filters">Limpiar filtros</button>`
+                  : ''
+              }
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3">
+              <!-- Tick de Visualización Móvil (filtra las 5 columnas más relevantes) -->
+              <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 5 columnas más relevantes para lectura móvil">
+                <input type="checkbox" data-action="toggle-options-mobile" ${mobileView ? 'checked' : ''}/>
+                <span>Visualización móvil</span>
+              </label>
+
+              <!-- Desplegable Activar / Desactivar Columnas -->
+              <div class="ag-dropdown-wrap">
+                <button type="button" class="ag-btn" data-action="toggle-dropdown" data-dropdown-id="opt-columns">
+                  <span>Columnas (${activeCols.length}/${allCols.length}${mobileView ? ' · Móvil' : ''})</span>
+                  <span>▾</span>
+                </button>
+                ${
+                  ui.openDropdown === 'opt-columns'
+                    ? `
+                  <div class="ag-dropdown-panel">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2" style="border-bottom:1px solid var(--ag-border)">
+                      <span class="text-xs font-semibold">Columnas Tracker Options</span>
+                      <div class="flex items-center gap-2">
+                        <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-primary)" data-action="opt-cols-preset" data-preset="ALL">Todas (41)</button>
+                        <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="opt-cols-preset" data-preset="DEFAULT">Estándar</button>
+                        <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="opt-cols-preset" data-preset="COMPACT">Esenciales</button>
+                      </div>
+                    </div>
+                    <div class="space-y-1.5">
+                      ${allCols
+                        .map(
+                          ([colKey, colLabel]) => `
+                        <label class="flex items-center gap-2 text-xs py-1 px-1.5 rounded cursor-pointer" style="background:var(--ag-surface-2)">
+                          <input type="checkbox" data-action="opt-toggle-col" data-col="${colKey}" ${effectiveVisibleSet.has(colKey) ? 'checked' : ''}/>
+                          <span class="truncate"><strong style="color:var(--ag-text-muted)">${colKey}</strong> · ${colLabel.replace(/\n/g, ' ')}</span>
+                        </label>
+                      `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                `
+                    : ''
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="ag-table-wrap">
+            <table class="ag-table">
+              <thead>
+                <tr>
+                  ${activeCols
+                    .map(([colKey, colLabel]) => {
+                      const cleanLabel = colLabel.replace(/\n/g, ' ');
+                      const isSorted = optSort.key === colKey;
+                      const sortIcon = isSorted ? (optSort.dir === 'asc' ? '▲' : '▼') : '⇅';
+                      const ariaSort = isSorted ? (optSort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+                      return `
+                        <th
+                          class="${isNumericOptCol(colKey) ? 'num' : ''} ag-sortable ${isSorted ? 'is-sorted' : ''}"
+                          data-action="sort-opt-column"
+                          data-col="${colKey}"
+                          aria-sort="${ariaSort}"
+                          title="Haz clic para ordenar por ${escapeAttr(cleanLabel)} (ascendente / descendente)"
+                        >
+                          <span class="inline-flex items-center gap-1">${cleanLabel}<span style="font-size:10px;opacity:${isSorted ? '1' : '0.42'}">${sortIcon}</span></span>
+                        </th>
+                      `;
+                    })
+                    .join('')}
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  sortedRows.length
+                    ? sortedRows
+                        .map(
+                          (row) => `
+                    <tr>
+                      ${activeCols
+                        .map(
+                          ([colKey]) =>
+                            `<td class="${isNumericOptCol(colKey) ? 'num' : ''}">${formatOptionCell(colKey, row[colKey])}</td>`
+                        )
+                        .join('')}
+                    </tr>
+                  `
+                        )
+                        .join('')
+                    : `<tr><td colspan="${Math.max(1, activeCols.length)}" class="text-center py-8 text-xs" style="color:var(--ag-text-muted)">No hay operaciones que coincidan con los filtros seleccionados.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        `
+        }
       </div>
     </div>
   `;
 }
 function mountOptionsCharts(rootShell, data, ui) {
-  const riskCfg = ui.optRiskChart || { granularity: 'WEEKLY', riskMode: 'TOTAL', baseMode: 'PORTFOLIO', showPeak: true };
+  if (ui.optCollapsed?.risk) return;
+  const riskCfg = ui.optRiskChart || {
+    granularity: 'WEEKLY',
+    riskMode: 'TOTAL',
+    baseMode: 'PORTFOLIO',
+    periodMode: 'ALL',
+    customStart: OPTIONS_RISK_CUSTOM_MIN_DATE,
+    customEnd: null,
+    showPeak: true
+  };
   const riskSeries = computeOptionsRiskExposureSeries(data, {
     granularity: riskCfg.granularity || 'WEEKLY',
     riskMode: riskCfg.riskMode || 'TOTAL',
-    baseMode: riskCfg.baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO'
+    baseMode: riskCfg.baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO',
+    periodMode: riskCfg.periodMode === 'CUSTOM' ? 'CUSTOM' : 'ALL',
+    customStart: riskCfg.customStart || OPTIONS_RISK_CUSTOM_MIN_DATE,
+    customEnd: riskCfg.customEnd || null
   });
   mountOptionsRiskChart(
     rootShell.querySelector('#options-risk-chart'),
@@ -9337,7 +9519,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.16.2';
+const APP_BUILD_VERSION = '2026.12.16.3';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -10724,6 +10906,46 @@ function initPatrimonioApp(mountNode) {
     }
 
     // Opciones
+    if (action === 'toggle-opt-section') {
+      hideTooltip();
+      const sec = actionEl.getAttribute('data-section');
+      if (sec) {
+        store.updateUi((u) => {
+          const cur = u.optCollapsed || { risk: false, underlying: false, list: false };
+          u.optCollapsed = { ...cur, [sec]: !cur[sec] };
+          if (sec === 'list' && !cur[sec] && u.openDropdown === 'opt-columns') {
+            u.openDropdown = null;
+          }
+        });
+      }
+      return;
+    }
+
+    if (action === 'set-opt-risk-period') {
+      const period = actionEl.getAttribute('data-period') === 'CUSTOM' ? 'CUSTOM' : 'ALL';
+      store.updateUi((u) => {
+        const cur = u.optRiskChart || {};
+        u.optRiskChart = {
+          ...cur,
+          periodMode: period,
+          customStart: cur.customStart && cur.customStart >= '2026-09-15' ? cur.customStart : '2026-09-15'
+        };
+      });
+      return;
+    }
+
+    if (action === 'reset-opt-risk-custom-dates') {
+      store.updateUi((u) => {
+        u.optRiskChart = {
+          ...(u.optRiskChart || {}),
+          periodMode: 'CUSTOM',
+          customStart: '2026-09-15',
+          customEnd: null
+        };
+      });
+      return;
+    }
+
     if (action === 'set-opt-risk-base') {
       const base = actionEl.getAttribute('data-base') === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
       store.updateUi((u) => {
@@ -10917,6 +11139,27 @@ function initPatrimonioApp(mountNode) {
 
     if (el.id === 'income-ref-year-select') {
       store.updateData((d) => { d.meta.incomeRefYear = el.value; });
+      return;
+    }
+
+    if (el.id === 'opt-risk-custom-start') {
+      const chosen = el.value && el.value >= '2026-09-15' ? el.value : '2026-09-15';
+      store.updateUi((u) => {
+        const cur = u.optRiskChart || {};
+        const nextEnd = cur.customEnd && cur.customEnd < chosen ? chosen : cur.customEnd;
+        u.optRiskChart = { ...cur, periodMode: 'CUSTOM', customStart: chosen, customEnd: nextEnd };
+      });
+      return;
+    }
+
+    if (el.id === 'opt-risk-custom-end') {
+      const chosen = el.value && el.value >= '2026-09-15' ? el.value : null;
+      store.updateUi((u) => {
+        const cur = u.optRiskChart || {};
+        const curStart = cur.customStart && cur.customStart >= '2026-09-15' ? cur.customStart : '2026-09-15';
+        const safeEnd = chosen && chosen < curStart ? curStart : chosen;
+        u.optRiskChart = { ...cur, periodMode: 'CUSTOM', customStart: curStart, customEnd: safeEnd };
+      });
       return;
     }
 

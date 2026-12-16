@@ -7,9 +7,17 @@ export const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 export const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.16.3',
+    dateCet: '16/12/2026 11:20 CET',
+    commit: 'pendiente',
+    area: 'Opciones · Bloques contraíbles y Periodo concreto',
+    summary: 'Botón contraer/expandir en los 3 bloques de Opciones + selector de periodo concreto desde 15/09/2026',
+    details: 'Añadido botón superior derecho para contraer/expandir Capital en Riesgo, Primas por Subyacente y Listado Completo de Operaciones (dejando visible solo su título), junto con el selector "Periodo concreto" en la gráfica de Capital en Riesgo con fechas personalizables a partir del 15/09/2026.'
+  },
+  {
     version: '2026.12.16.2',
     dateCet: '16/12/2026 11:10 CET',
-    commit: 'pendiente',
+    commit: 'd18349e',
     area: 'Opciones · Capital en Riesgo vs Liquidez',
     summary: 'Añadido modo "% s/ Liquidez" con línea de referencia 100 % Cash-Secured y doble ratio en tooltip',
     details: 'La gráfica de Capital en Riesgo en Opciones permite alternar entre "% s/ Cartera" y "% s/ Liquidez", trazando la referencia del 100 % de liquidez (límite Cash-Secured frente a uso de margen) y mostrando ambos ratios en las tarjetas resumen y en el tooltip interactivo.'

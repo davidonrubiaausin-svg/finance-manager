@@ -1078,9 +1078,19 @@ function getIsoWeekLabel(isoDate) {
  * - 'TOTAL': Columna Z (Capital at risk total)
  * - 'EXCL_CC': Columna AA (Capital at risk excl. Covered Calls)
  */
+export const OPTIONS_RISK_CUSTOM_MIN_DATE = '2026-09-15';
+
 export function computeOptionsRiskExposureSeries(
   state,
-  { granularity = 'WEEKLY', riskMode = 'TOTAL', baseMode = 'PORTFOLIO', refDateIso = null } = {}
+  {
+    granularity = 'WEEKLY',
+    riskMode = 'TOTAL',
+    baseMode = 'PORTFOLIO',
+    periodMode = 'ALL',
+    customStart = OPTIONS_RISK_CUSTOM_MIN_DATE,
+    customEnd = null,
+    refDateIso = null
+  } = {}
 ) {
   const usdToEur = Number(state?.meta?.usdToEur) || 0.92421;
   const displayCurrency = state?.meta?.displayCurrency || 'EUR';
@@ -1096,6 +1106,7 @@ export function computeOptionsRiskExposureSeries(
   const liquidityDisplay = convertCurrency(liquidityEur, 'EUR', displayCurrency, usdToEur);
 
   const normalizedBase = baseMode === 'LIQUIDITY' ? 'LIQUIDITY' : 'PORTFOLIO';
+  const normalizedPeriod = periodMode === 'CUSTOM' ? 'CUSTOM' : 'ALL';
   const denomEur = normalizedBase === 'LIQUIDITY' ? liquidityEur : netWorthEur;
   const denomDisplay = normalizedBase === 'LIQUIDITY' ? liquidityDisplay : netWorthDisplay;
 
@@ -1166,7 +1177,10 @@ export function computeOptionsRiskExposureSeries(
       granularity,
       riskMode,
       baseMode: normalizedBase,
+      periodMode: normalizedPeriod,
       firstDate: null,
+      windowStartDate: null,
+      windowEndDate: todayIso,
       endDate: todayIso,
       totalDays: 0,
       netWorthEur,
@@ -1197,14 +1211,28 @@ export function computeOptionsRiskExposureSeries(
     };
   }
 
-  // Barrido diario exacto desde la primera operación hasta hoy
+  // Ventana temporal: completa desde 1ª operación o periodo concreto desde 15/09/2026
+  const customFloorNum = isoDateToUtcDayNum(OPTIONS_RISK_CUSTOM_MIN_DATE);
+  let windowStartNum = minStartNum;
+  let windowEndNum = todayNum;
+
+  if (normalizedPeriod === 'CUSTOM') {
+    const reqStartNum = isoDateToUtcDayNum(customStart);
+    const reqEndNum = isoDateToUtcDayNum(customEnd);
+    windowStartNum = reqStartNum !== null ? Math.max(customFloorNum, reqStartNum) : customFloorNum;
+    windowEndNum = reqEndNum !== null ? Math.min(todayNum, reqEndNum) : todayNum;
+    if (windowStartNum > todayNum) windowStartNum = todayNum;
+    if (windowEndNum < windowStartNum) windowEndNum = windowStartNum;
+  }
+
+  // Barrido diario exacto sobre la ventana elegida (conservando operaciones abiertas con anterioridad)
   const dailyRecords = [];
   let sumSelectedEur = 0;
   let maxPeakEur = 0;
-  let maxPeakDate = utcDayNumToIsoDate(minStartNum);
+  let maxPeakDate = utcDayNumToIsoDate(windowStartNum);
   let daysWithExposure = 0;
 
-  for (let dNum = minStartNum; dNum <= todayNum; dNum++) {
+  for (let dNum = windowStartNum; dNum <= windowEndNum; dNum++) {
     let dayTotalEur = 0;
     let dayExclCcEur = 0;
     let activeCount = 0;
@@ -1231,7 +1259,7 @@ export function computeOptionsRiskExposureSeries(
 
     sumSelectedEur += selectedEur;
     if (selectedEur > 0) daysWithExposure += 1;
-    if (selectedEur >= maxPeakEur && (selectedEur > maxPeakEur || dNum === minStartNum)) {
+    if (selectedEur >= maxPeakEur && (selectedEur > maxPeakEur || dNum === windowStartNum)) {
       maxPeakEur = selectedEur;
       maxPeakDate = dateIso;
     }
@@ -1381,7 +1409,10 @@ export function computeOptionsRiskExposureSeries(
     granularity,
     riskMode,
     baseMode: normalizedBase,
+    periodMode: normalizedPeriod,
     firstDate: utcDayNumToIsoDate(minStartNum),
+    windowStartDate: utcDayNumToIsoDate(windowStartNum),
+    windowEndDate: utcDayNumToIsoDate(windowEndNum),
     endDate: todayIso,
     totalDays,
     netWorthEur,

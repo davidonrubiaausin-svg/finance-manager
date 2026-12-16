@@ -198,7 +198,15 @@ export function createStore() {
       granularity: 'WEEKLY', // 'WEEKLY' | 'DAILY' | 'MONTHLY'
       riskMode: 'TOTAL', // 'TOTAL' (Col Z) | 'EXCL_CC' (Col AA)
       baseMode: 'PORTFOLIO', // 'PORTFOLIO' | 'LIQUIDITY'
+      periodMode: 'ALL', // 'ALL' | 'CUSTOM'
+      customStart: '2026-09-15',
+      customEnd: null,
       showPeak: true
+    },
+    optCollapsed: {
+      risk: false,
+      underlying: false,
+      list: false
     },
     dividendsFilter: {
       month: 'ALL',
