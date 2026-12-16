@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.16.3';
+const APP_BUILD_VERSION = '2026.12.16.4';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -1563,6 +1563,21 @@ export function initPatrimonioApp(mountNode) {
     }
 
     // Dividendos
+    if (action === 'toggle-div-section') {
+      hideTooltip();
+      const sec = actionEl.getAttribute('data-section');
+      if (sec) {
+        store.updateUi((u) => {
+          const cur = u.divCollapsed || { company: false, list: false };
+          u.divCollapsed = { ...cur, [sec]: !cur[sec] };
+          if (sec === 'list' && !cur[sec] && u.openDropdown === 'div-columns') {
+            u.openDropdown = null;
+          }
+        });
+      }
+      return;
+    }
+
     if (action === 'sort-div-column') {
       const colKey = actionEl.getAttribute('data-col');
       const numericCols = new Set(['G', 'H', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X']);

@@ -7,9 +7,17 @@ export const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 export const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.16.4',
+    dateCet: '16/12/2026 11:30 CET',
+    commit: 'pendiente',
+    area: 'Dividendos · Bloques contraíbles',
+    summary: 'Botón contraer/expandir en los bloques de Dividendos y título en "Listado Completo de Dividendos"',
+    details: 'Añadido botón superior derecho "▴ Contraer / ▾ Expandir" en Dividendos Netos por Empresa en Cartera y Listado Completo de Dividendos, dejando visible únicamente el título del bloque al contraerlo.'
+  },
+  {
     version: '2026.12.16.3',
     dateCet: '16/12/2026 11:20 CET',
-    commit: 'pendiente',
+    commit: 'cff3cfe',
     area: 'Opciones · Bloques contraíbles y Periodo concreto',
     summary: 'Botón contraer/expandir en los 3 bloques de Opciones + selector de periodo concreto desde 15/09/2026',
     details: 'Añadido botón superior derecho para contraer/expandir Capital en Riesgo, Primas por Subyacente y Listado Completo de Operaciones (dejando visible solo su título), junto con el selector "Periodo concreto" en la gráfica de Capital en Riesgo con fechas personalizables a partir del 15/09/2026.'

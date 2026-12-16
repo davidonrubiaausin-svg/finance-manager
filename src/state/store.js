@@ -208,6 +208,10 @@ export function createStore() {
       underlying: false,
       list: false
     },
+    divCollapsed: {
+      company: false,
+      list: false
+    },
     dividendsFilter: {
       month: 'ALL',
       ticker: 'ALL',

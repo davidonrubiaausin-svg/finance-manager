@@ -3645,9 +3645,17 @@ const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.16.4',
+    dateCet: '16/12/2026 11:30 CET',
+    commit: 'pendiente',
+    area: 'Dividendos · Bloques contraíbles',
+    summary: 'Botón contraer/expandir en los bloques de Dividendos y título en "Listado Completo de Dividendos"',
+    details: 'Añadido botón superior derecho "▴ Contraer / ▾ Expandir" en Dividendos Netos por Empresa en Cartera y Listado Completo de Dividendos, dejando visible únicamente el título del bloque al contraerlo.'
+  },
+  {
     version: '2026.12.16.3',
     dateCet: '16/12/2026 11:20 CET',
-    commit: 'pendiente',
+    commit: 'cff3cfe',
     area: 'Opciones · Bloques contraíbles y Periodo concreto',
     summary: 'Botón contraer/expandir en los 3 bloques de Opciones + selector de periodo concreto desde 15/09/2026',
     details: 'Añadido botón superior derecho para contraer/expandir Capital en Riesgo, Primas por Subyacente y Listado Completo de Operaciones (dejando visible solo su título), junto con el selector "Periodo concreto" en la gráfica de Capital en Riesgo con fechas personalizables a partir del 15/09/2026.'
@@ -4718,6 +4726,10 @@ function createStore() {
     optCollapsed: {
       risk: false,
       underlying: false,
+      list: false
+    },
+    divCollapsed: {
+      company: false,
       list: false
     },
     dividendsFilter: {
@@ -9279,6 +9291,19 @@ function renderDividendsView(data, ui) {
 
   const activeCols = allCols.filter(([colKey]) => effectiveVisibleSet.has(colKey));
   const sortedRows = sortDividendRows(filteredRows, divSort);
+  const collapsed = ui.divCollapsed || { company: false, list: false };
+  const renderCollapseBtn = (sectionKey, isClosed) => `
+    <button
+      type="button"
+      class="ag-btn py-1 px-2.5 text-xs shrink-0"
+      data-action="toggle-div-section"
+      data-section="${sectionKey}"
+      aria-expanded="${isClosed ? 'false' : 'true'}"
+      title="${isClosed ? 'Expandir bloque' : 'Contraer bloque'}"
+    >
+      <span>${isClosed ? '▾ Expandir' : '▴ Contraer'}</span>
+    </button>
+  `;
 
   return `
     <div class="space-y-5">
@@ -9350,168 +9375,185 @@ function renderDividendsView(data, ui) {
         </div>
       </div>
 
-      <!-- Desglose por Empresa en Cartera (una columna vertical, numerada y ordenada de mayor a menor) -->
+      <!-- 1) Desglose por Empresa en Cartera (una columna vertical, numerada y ordenada de mayor a menor) -->
       <div class="ag-card" id="div-company-card">
-        <div class="mb-3">
+        <div class="flex items-center justify-between gap-3 ${collapsed.company ? '' : 'mb-3'}">
           <h3 class="text-base font-semibold m-0">Dividendos Netos por Empresa en Cartera (<code>In Portfolio = Yes</code>)</h3>
-          <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">Ordenadas de mayor a menor · Las empresas en Watchlist (<code>No</code>) quedan automáticamente excluidas del total</p>
+          ${renderCollapseBtn('company', Boolean(collapsed.company))}
         </div>
-        <div class="space-y-2.5" id="div-company-list">
-          ${companyRank
-            .map((c, idx) => {
-              const rankNum = idx + 1;
-              const color = DISTRIBUTION_PALETTE[idx % DISTRIBUTION_PALETTE.length];
-              const tip = escapeAttr(`
-                <div style="font-weight:600">#${rankNum} · ${c.label}</div>
-                <div style="margin-top:3px">Dividendo Neto: <strong class="tabular-nums">${formatCurrencyEU(c.valDisplay, globalCur)}</strong> (${formatPctEU(c.pct, 1)})</div>
-              `);
-              return `
-                <div data-tooltip-html="${tip}" data-div-rank-row="${rankNum}" class="flex items-center gap-3 cursor-pointer">
-                  <span class="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold tabular-nums shrink-0" style="background:var(--ag-surface-2);color:var(--ag-text-secondary);border:1px solid var(--ag-border)">${rankNum}</span>
-                  <div class="flex-1 min-w-0">
-                    <div class="flex items-center justify-between text-xs mb-1 gap-2">
-                      <span class="font-medium truncate">${c.label}</span>
-                      <span class="tabular-nums font-semibold shrink-0">${formatCurrencyEU(c.valDisplay, globalCur)} (${formatPctEU(c.pct, 1)})</span>
-                    </div>
-                    <div class="w-full h-2 rounded-full overflow-hidden" style="background:var(--ag-surface-2)">
-                      <div style="width:${Math.min(100, c.pct).toFixed(1)}%;background:${color};height:100%"></div>
+        ${
+          collapsed.company
+            ? ''
+            : `
+          <p class="text-xs m-0 mb-3" style="color:var(--ag-text-muted)">Ordenadas de mayor a menor · Las empresas en Watchlist (<code>No</code>) quedan automáticamente excluidas del total</p>
+          <div class="space-y-2.5" id="div-company-list">
+            ${companyRank
+              .map((c, idx) => {
+                const rankNum = idx + 1;
+                const color = DISTRIBUTION_PALETTE[idx % DISTRIBUTION_PALETTE.length];
+                const tip = escapeAttr(`
+                  <div style="font-weight:600">#${rankNum} · ${c.label}</div>
+                  <div style="margin-top:3px">Dividendo Neto: <strong class="tabular-nums">${formatCurrencyEU(c.valDisplay, globalCur)}</strong> (${formatPctEU(c.pct, 1)})</div>
+                `);
+                return `
+                  <div data-tooltip-html="${tip}" data-div-rank-row="${rankNum}" class="flex items-center gap-3 cursor-pointer">
+                    <span class="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold tabular-nums shrink-0" style="background:var(--ag-surface-2);color:var(--ag-text-secondary);border:1px solid var(--ag-border)">${rankNum}</span>
+                    <div class="flex-1 min-w-0">
+                      <div class="flex items-center justify-between text-xs mb-1 gap-2">
+                        <span class="font-medium truncate">${c.label}</span>
+                        <span class="tabular-nums font-semibold shrink-0">${formatCurrencyEU(c.valDisplay, globalCur)} (${formatPctEU(c.pct, 1)})</span>
+                      </div>
+                      <div class="w-full h-2 rounded-full overflow-hidden" style="background:var(--ag-surface-2)">
+                        <div style="width:${Math.min(100, c.pct).toFixed(1)}%;background:${color};height:100%"></div>
+                      </div>
                     </div>
                   </div>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        }
       </div>
 
-      <!-- Filtros (Mes, Acción, Dividend Stage), Selector de Columnas y Tick Visualización Móvil (5 columnas clave) -->
-      <div class="ag-card">
-        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div class="flex flex-wrap items-center gap-2">
-            <!-- Filtro por Mes -->
-            <select id="div-filter-month" class="ag-select text-xs" aria-label="Filtrar dividendos por mes">
-              <option value="ALL" ${flt.month === 'ALL' ? 'selected' : ''}>Mes: Todos (${allRows.length})</option>
-              ${months.map((m) => `<option value="${m}" ${flt.month === m ? 'selected' : ''}>${formatMonthLabelEU(m)}</option>`).join('')}
-            </select>
+      <!-- 2) Listado Completo de Dividendos (Filtros, Selector de Columnas, Visualización Móvil y Tabla) -->
+      <div class="ag-card" id="div-list-card">
+        <div class="flex items-center justify-between gap-3 ${collapsed.list ? '' : 'mb-3'}">
+          <h3 class="text-base font-semibold m-0">Listado Completo de Dividendos</h3>
+          ${renderCollapseBtn('list', Boolean(collapsed.list))}
+        </div>
+        ${
+          collapsed.list
+            ? ''
+            : `
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div class="flex flex-wrap items-center gap-2">
+              <!-- Filtro por Mes -->
+              <select id="div-filter-month" class="ag-select text-xs" aria-label="Filtrar dividendos por mes">
+                <option value="ALL" ${flt.month === 'ALL' ? 'selected' : ''}>Mes: Todos (${allRows.length})</option>
+                ${months.map((m) => `<option value="${m}" ${flt.month === m ? 'selected' : ''}>${formatMonthLabelEU(m)}</option>`).join('')}
+              </select>
 
-            <!-- Filtro por Acción -->
-            <select id="div-filter-ticker" class="ag-select text-xs" aria-label="Filtrar dividendos por acción">
-              <option value="ALL" ${flt.ticker === 'ALL' ? 'selected' : ''}>Acción: Todas</option>
-              ${tickers.map((tk) => `<option value="${escapeAttr(tk)}" ${flt.ticker === tk ? 'selected' : ''}>${tk}</option>`).join('')}
-            </select>
+              <!-- Filtro por Acción -->
+              <select id="div-filter-ticker" class="ag-select text-xs" aria-label="Filtrar dividendos por acción">
+                <option value="ALL" ${flt.ticker === 'ALL' ? 'selected' : ''}>Acción: Todas</option>
+                ${tickers.map((tk) => `<option value="${escapeAttr(tk)}" ${flt.ticker === tk ? 'selected' : ''}>${tk}</option>`).join('')}
+              </select>
 
-            <!-- Filtro por Dividend Stage -->
-            <select id="div-filter-stage" class="ag-select text-xs" aria-label="Filtrar por Dividend stage">
-              <option value="ALL" ${flt.stage === 'ALL' ? 'selected' : ''}>Dividend stage: Todos</option>
-              ${stages.map((st) => `<option value="${escapeAttr(st)}" ${flt.stage === st ? 'selected' : ''}>${st}</option>`).join('')}
-            </select>
+              <!-- Filtro por Dividend Stage -->
+              <select id="div-filter-stage" class="ag-select text-xs" aria-label="Filtrar por Dividend stage">
+                <option value="ALL" ${flt.stage === 'ALL' ? 'selected' : ''}>Dividend stage: Todos</option>
+                ${stages.map((st) => `<option value="${escapeAttr(st)}" ${flt.stage === st ? 'selected' : ''}>${st}</option>`).join('')}
+              </select>
 
-            <!-- Filtro In Portfolio -->
-            <select id="div-filter-inport" class="ag-select text-xs" aria-label="Filtrar por In Portfolio">
-              <option value="ALL" ${flt.inPortfolio === 'ALL' ? 'selected' : ''}>Cartera + Watchlist</option>
-              <option value="Yes" ${flt.inPortfolio === 'Yes' ? 'selected' : ''}>Solo In Portfolio = Yes</option>
-              <option value="No" ${flt.inPortfolio === 'No' ? 'selected' : ''}>Solo Watchlist (No)</option>
-            </select>
+              <!-- Filtro In Portfolio -->
+              <select id="div-filter-inport" class="ag-select text-xs" aria-label="Filtrar por In Portfolio">
+                <option value="ALL" ${flt.inPortfolio === 'ALL' ? 'selected' : ''}>Cartera + Watchlist</option>
+                <option value="Yes" ${flt.inPortfolio === 'Yes' ? 'selected' : ''}>Solo In Portfolio = Yes</option>
+                <option value="No" ${flt.inPortfolio === 'No' ? 'selected' : ''}>Solo Watchlist (No)</option>
+              </select>
 
-            ${
-              flt.month !== 'ALL' || flt.ticker !== 'ALL' || flt.stage !== 'ALL' || flt.inPortfolio !== 'ALL'
-                ? `<button type="button" class="ag-btn text-xs" data-action="reset-dividends-filters">Limpiar filtros</button>`
-                : ''
-            }
-          </div>
-
-          <div class="flex flex-wrap items-center gap-3">
-            <!-- Tick de Visualización Móvil (filtra las 5 columnas más relevantes) -->
-            <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 5 columnas más relevantes para lectura móvil">
-              <input type="checkbox" data-action="toggle-dividends-mobile" ${mobileView ? 'checked' : ''}/>
-              <span>Visualización móvil</span>
-            </label>
-
-            <!-- Desplegable de Columnas (25 columnas originales) -->
-            <div class="ag-dropdown-wrap">
-              <button type="button" class="ag-btn" data-action="toggle-dropdown" data-dropdown-id="div-columns">
-                <span>Columnas (${activeCols.length}/${allCols.length}${mobileView ? ' · Móvil' : ''})</span>
-                <span>▾</span>
-              </button>
               ${
-                ui.openDropdown === 'div-columns'
-                  ? `
-                <div class="ag-dropdown-panel">
-                  <div class="flex items-center justify-between gap-2 pb-2 mb-2" style="border-bottom:1px solid var(--ag-border)">
-                    <span class="text-xs font-semibold">Columnas Dividend Tracker</span>
-                    <div class="flex items-center gap-2">
-                      <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-primary)" data-action="div-cols-preset" data-preset="ALL">Todas (25)</button>
-                      <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="div-cols-preset" data-preset="DEFAULT">Estándar</button>
-                      <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="div-cols-preset" data-preset="COMPACT">Esenciales</button>
-                    </div>
-                  </div>
-                  <div class="space-y-1.5">
-                    ${allCols
-                      .map(
-                        ([colKey, colLabel]) => `
-                      <label class="flex items-center gap-2 text-xs py-1 px-1.5 rounded cursor-pointer" style="background:var(--ag-surface-2)">
-                        <input type="checkbox" data-action="div-toggle-col" data-col="${colKey}" ${effectiveVisibleSet.has(colKey) ? 'checked' : ''}/>
-                        <span class="truncate"><strong style="color:var(--ag-text-muted)">${colKey}</strong> · ${colLabel}</span>
-                      </label>
-                    `
-                      )
-                      .join('')}
-                  </div>
-                </div>
-              `
+                flt.month !== 'ALL' || flt.ticker !== 'ALL' || flt.stage !== 'ALL' || flt.inPortfolio !== 'ALL'
+                  ? `<button type="button" class="ag-btn text-xs" data-action="reset-dividends-filters">Limpiar filtros</button>`
                   : ''
               }
             </div>
-          </div>
-        </div>
 
-        <div class="ag-table-wrap">
-          <table class="ag-table">
-            <thead>
-              <tr>
-                ${activeCols
-                  .map(([colKey, colLabel]) => {
-                    const isSorted = divSort.key === colKey;
-                    const sortIcon = isSorted ? (divSort.dir === 'asc' ? '▲' : '▼') : '⇅';
-                    const ariaSort = isSorted ? (divSort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
-                    return `
-                      <th
-                        class="${isNumericDivCol(colKey) ? 'num' : ''} ag-sortable ${isSorted ? 'is-sorted' : ''}"
-                        data-action="sort-div-column"
-                        data-col="${colKey}"
-                        aria-sort="${ariaSort}"
-                        title="Haz clic para ordenar por ${escapeAttr(colLabel)} (ascendente / descendente)"
-                      >
-                        <span class="inline-flex items-center gap-1">${colLabel}<span style="font-size:10px;opacity:${isSorted ? '1' : '0.42'}">${sortIcon}</span></span>
-                      </th>
-                    `;
-                  })
-                  .join('')}
-              </tr>
-            </thead>
-            <tbody>
-              ${
-                sortedRows.length
-                  ? sortedRows
-                      .map((row) => {
-                        const isYes = String(row.D || '').trim().toLowerCase() === 'yes';
-                        return `
-                          <tr style="opacity:${isYes ? '1' : '0.68'}">
-                            ${activeCols
-                              .map(
-                                ([colKey]) =>
-                                  `<td class="${isNumericDivCol(colKey) ? 'num' : ''}">${formatDividendCell(colKey, row)}</td>`
-                              )
-                              .join('')}
-                          </tr>
-                        `;
-                      })
-                      .join('')
-                  : `<tr><td colspan="${Math.max(1, activeCols.length)}" class="text-center py-8 text-xs" style="color:var(--ag-text-muted)">No hay registros que coincidan con los filtros seleccionados.</td></tr>`
-              }
-            </tbody>
-          </table>
-        </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <!-- Tick de Visualización Móvil (filtra las 5 columnas más relevantes) -->
+              <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 5 columnas más relevantes para lectura móvil">
+                <input type="checkbox" data-action="toggle-dividends-mobile" ${mobileView ? 'checked' : ''}/>
+                <span>Visualización móvil</span>
+              </label>
+
+              <!-- Desplegable de Columnas (25 columnas originales) -->
+              <div class="ag-dropdown-wrap">
+                <button type="button" class="ag-btn" data-action="toggle-dropdown" data-dropdown-id="div-columns">
+                  <span>Columnas (${activeCols.length}/${allCols.length}${mobileView ? ' · Móvil' : ''})</span>
+                  <span>▾</span>
+                </button>
+                ${
+                  ui.openDropdown === 'div-columns'
+                    ? `
+                  <div class="ag-dropdown-panel">
+                    <div class="flex items-center justify-between gap-2 pb-2 mb-2" style="border-bottom:1px solid var(--ag-border)">
+                      <span class="text-xs font-semibold">Columnas Dividend Tracker</span>
+                      <div class="flex items-center gap-2">
+                        <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-primary)" data-action="div-cols-preset" data-preset="ALL">Todas (25)</button>
+                        <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="div-cols-preset" data-preset="DEFAULT">Estándar</button>
+                        <button type="button" class="text-xs underline bg-transparent border-0 cursor-pointer" style="color:var(--ag-text-secondary)" data-action="div-cols-preset" data-preset="COMPACT">Esenciales</button>
+                      </div>
+                    </div>
+                    <div class="space-y-1.5">
+                      ${allCols
+                        .map(
+                          ([colKey, colLabel]) => `
+                        <label class="flex items-center gap-2 text-xs py-1 px-1.5 rounded cursor-pointer" style="background:var(--ag-surface-2)">
+                          <input type="checkbox" data-action="div-toggle-col" data-col="${colKey}" ${effectiveVisibleSet.has(colKey) ? 'checked' : ''}/>
+                          <span class="truncate"><strong style="color:var(--ag-text-muted)">${colKey}</strong> · ${colLabel}</span>
+                        </label>
+                      `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                `
+                    : ''
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="ag-table-wrap">
+            <table class="ag-table">
+              <thead>
+                <tr>
+                  ${activeCols
+                    .map(([colKey, colLabel]) => {
+                      const isSorted = divSort.key === colKey;
+                      const sortIcon = isSorted ? (divSort.dir === 'asc' ? '▲' : '▼') : '⇅';
+                      const ariaSort = isSorted ? (divSort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+                      return `
+                        <th
+                          class="${isNumericDivCol(colKey) ? 'num' : ''} ag-sortable ${isSorted ? 'is-sorted' : ''}"
+                          data-action="sort-div-column"
+                          data-col="${colKey}"
+                          aria-sort="${ariaSort}"
+                          title="Haz clic para ordenar por ${escapeAttr(colLabel)} (ascendente / descendente)"
+                        >
+                          <span class="inline-flex items-center gap-1">${colLabel}<span style="font-size:10px;opacity:${isSorted ? '1' : '0.42'}">${sortIcon}</span></span>
+                        </th>
+                      `;
+                    })
+                    .join('')}
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  sortedRows.length
+                    ? sortedRows
+                        .map((row) => {
+                          const isYes = String(row.D || '').trim().toLowerCase() === 'yes';
+                          return `
+                            <tr style="opacity:${isYes ? '1' : '0.68'}">
+                              ${activeCols
+                                .map(
+                                  ([colKey]) =>
+                                    `<td class="${isNumericDivCol(colKey) ? 'num' : ''}">${formatDividendCell(colKey, row)}</td>`
+                                )
+                                .join('')}
+                            </tr>
+                          `;
+                        })
+                        .join('')
+                    : `<tr><td colspan="${Math.max(1, activeCols.length)}" class="text-center py-8 text-xs" style="color:var(--ag-text-muted)">No hay registros que coincidan con los filtros seleccionados.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        `
+        }
       </div>
     </div>
   `;
@@ -9519,7 +9561,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.16.3';
+const APP_BUILD_VERSION = '2026.12.16.4';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -11023,6 +11065,21 @@ function initPatrimonioApp(mountNode) {
     }
 
     // Dividendos
+    if (action === 'toggle-div-section') {
+      hideTooltip();
+      const sec = actionEl.getAttribute('data-section');
+      if (sec) {
+        store.updateUi((u) => {
+          const cur = u.divCollapsed || { company: false, list: false };
+          u.divCollapsed = { ...cur, [sec]: !cur[sec] };
+          if (sec === 'list' && !cur[sec] && u.openDropdown === 'div-columns') {
+            u.openDropdown = null;
+          }
+        });
+      }
+      return;
+    }
+
     if (action === 'sort-div-column') {
       const colKey = actionEl.getAttribute('data-col');
       const numericCols = new Set(['G', 'H', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X']);
