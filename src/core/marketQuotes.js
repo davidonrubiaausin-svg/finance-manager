@@ -2,27 +2,27 @@
 // Combina catálogo verificado de cierres oficiales + soporte opcional de API en vivo CORS (Twelve Data / Finnhub) + CSV de cierres
 
 export const OFFICIAL_PREV_CLOSE_QUOTES = {
-  // Cartera principal (Cierres oficiales viernes 11/12/2026)
-  'BN': { price: 41.59, currency: 'USD', date: '2026-12-11', exchange: 'NYSE', source: 'NYSE Cierre Oficial' },
-  'GOOGL': { price: 268.85, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'BAM': { price: 51.21, currency: 'USD', date: '2026-12-11', exchange: 'NYSE', source: 'NYSE Cierre Oficial' },
-  'MC.PA': { price: 386.70, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Paris', source: 'Euronext Cierre Oficial' },
-  'RMS.PA': { price: 1214.00, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Paris', source: 'Euronext Cierre Oficial' },
-  'MSFT': { price: 439.91, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'ASML': { price: 1313.11, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'ASML.AS': { price: 1214.80, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Amsterdam', source: 'Euronext Cierre Oficial' },
-  'MELI': { price: 1456.27, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'PLX.PA': { price: 12.32, currency: 'EUR', date: '2026-12-11', exchange: 'Euronext Paris', source: 'Euronext Cierre Oficial' },
+  // Cartera principal (Referencia actualizada 17/12/2026)
+  'BN': { price: 40.73, currency: 'USD', date: '2026-12-17', exchange: 'NYSE', source: 'NYSE (TradingView)' },
+  'GOOGL': { price: 279.50, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'BAM': { price: 50.05, currency: 'USD', date: '2026-12-17', exchange: 'NYSE', source: 'NYSE (TradingView)' },
+  'MC.PA': { price: 362.95, currency: 'EUR', date: '2026-12-17', exchange: 'Euronext Paris', source: 'Euronext (TradingView)' },
+  'RMS.PA': { price: 1164.00, currency: 'EUR', date: '2026-12-17', exchange: 'Euronext Paris', source: 'Euronext (TradingView)' },
+  'MSFT': { price: 440.83, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'ASML': { price: 1395.68, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'ASML.AS': { price: 1299.00, currency: 'EUR', date: '2026-12-17', exchange: 'Euronext Amsterdam', source: 'Euronext (TradingView)' },
+  'MELI': { price: 1452.45, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'PLX.PA': { price: 11.65, currency: 'EUR', date: '2026-12-17', exchange: 'Euronext Paris', source: 'Euronext (TradingView)' },
 
-  // Subyacentes y watchlist adicionales presentes en Opciones / Dividendos (Cierre 11/12/2026 o ref. plantilla)
-  'NVDA': { price: 127.53, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'META': { price: 687.34, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'TSLA': { price: 349.14, currency: 'USD', date: '2026-12-11', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'AMZN': { price: 249.89, currency: 'USD', date: '2026-12-10', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'AAPL': { price: 341.43, currency: 'USD', date: '2026-12-10', exchange: 'NASDAQ', source: 'NASDAQ Cierre Oficial' },
-  'BX': { price: 113.77, currency: 'USD', date: '2026-12-06', exchange: 'NYSE', source: 'Referencia Tracker Options' },
-  'CPRT': { price: 27.40, currency: 'USD', date: '2026-12-06', exchange: 'NASDAQ', source: 'Referencia Tracker Options' },
-  'ADBE': { price: 217.97, currency: 'USD', date: '2026-12-06', exchange: 'NASDAQ', source: 'Referencia Tracker Options' }
+  // Subyacentes y watchlist adicionales presentes en Opciones / Dividendos (17/12/2026)
+  'NVDA': { price: 137.80, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'META': { price: 708.52, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'TSLA': { price: 376.76, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'AMZN': { price: 259.33, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'AAPL': { price: 328.92, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'BX': { price: 112.11, currency: 'USD', date: '2026-12-17', exchange: 'NYSE', source: 'NYSE (TradingView)' },
+  'CPRT': { price: 32.82, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' },
+  'ADBE': { price: 202.16, currency: 'USD', date: '2026-12-17', exchange: 'NASDAQ', source: 'NASDAQ (TradingView)' }
 };
 
 const TICKER_QUOTE_ALIASES = {
@@ -119,6 +119,63 @@ function getLatestEuSessionDateIso(now = new Date()) {
   } catch {
     return now.toISOString().slice(0, 10);
   }
+}
+
+export function getLatestUsSessionDateIso(now = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false
+    }).formatToParts(now);
+    const map = {};
+    parts.forEach((p) => { if (p.type !== 'literal') map[p.type] = p.value; });
+    const dateIso = `${map.year}-${map.month}-${map.day}`;
+    const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' }).format(now);
+    const hour = Number(map.hour);
+    const minute = Number(map.minute);
+    const d = new Date(`${dateIso}T12:00:00Z`);
+    if (wd === 'Sat') {
+      d.setUTCDate(d.getUTCDate() - 1);
+    } else if (wd === 'Sun') {
+      d.setUTCDate(d.getUTCDate() - 2);
+    } else if (hour * 60 + minute < 9 * 60 + 30) {
+      d.setUTCDate(d.getUTCDate() - (wd === 'Mon' ? 3 : 1));
+    }
+    return d.toISOString().slice(0, 10);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+const US_TICKER_ALIASES = {
+  TSMC: 'TSM'
+};
+
+function getUsTvSymbolCandidates(ticker, expectedCurrency = null) {
+  const tk = normalizeQuoteTicker(ticker);
+  if (!tk) return [];
+  const variants = [tk];
+  if (US_TICKER_ALIASES[tk] && !variants.includes(US_TICKER_ALIASES[tk])) {
+    variants.push(US_TICKER_ALIASES[tk]);
+  }
+  if (tk.includes('-')) {
+    const dotted = tk.replace(/-/g, '.');
+    if (!variants.includes(dotted)) variants.push(dotted);
+  }
+  const cands = [];
+  const expCur = expectedCurrency ? String(expectedCurrency).toUpperCase().trim() : 'USD';
+  variants.forEach((sym) => {
+    cands.push({ tvSymbol: `NASDAQ:${sym}`, exchange: 'NASDAQ', expectedCurrency: expCur });
+    cands.push({ tvSymbol: `NYSE:${sym}`, exchange: 'NYSE', expectedCurrency: expCur });
+    cands.push({ tvSymbol: `AMEX:${sym}`, exchange: 'NYSE American', expectedCurrency: expCur });
+  });
+  return cands;
 }
 
 function toTwelveDataSymbol(ticker) {
@@ -275,7 +332,91 @@ export async function fetchEuropeanQuotesTradingViewBatch(positions = []) {
 }
 
 /**
- * Consulta la API en vivo configurada (Modelo Híbrido Finnhub EE. UU. + TradingView Europa / Twelve Data).
+ * Consulta cotizaciones estadounidenses (NASDAQ, NYSE, AMEX) vía TradingView Global Scanner (CORS sin clave).
+ */
+export async function fetchUsQuotesTradingViewBatch(positions = []) {
+  if (!Array.isArray(positions) || !positions.length) return {};
+
+  const seen = new Set();
+  const allSymbols = [];
+  positions.forEach((pos) => {
+    const tk = normalizeQuoteTicker(pos.ticker);
+    if (!tk) return;
+    const cands = getUsTvSymbolCandidates(tk, pos.currency);
+    cands.forEach((cand) => {
+      if (!seen.has(cand.tvSymbol)) {
+        seen.add(cand.tvSymbol);
+        allSymbols.push(cand.tvSymbol);
+      }
+    });
+  });
+
+  if (!allSymbols.length) return {};
+
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+
+  try {
+    const res = await fetch('https://scanner.tradingview.com/global/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({
+        symbols: { tickers: allSymbols },
+        columns: ['name', 'close', 'change', 'change_abs', 'currency', 'exchange', 'description']
+      }),
+      ...(ctrl ? { signal: ctrl.signal } : {})
+    });
+    if (!res.ok) throw new Error(`TradingView EE. UU. HTTP ${res.status}`);
+    const json = await res.json();
+    const rows = Array.isArray(json?.data) ? json.data : [];
+
+    const byTvSymbol = new Map();
+    rows.forEach((row) => {
+      if (!row?.s || !Array.isArray(row.d)) return;
+      const [, closeRaw, , , curRaw, exchRaw] = row.d;
+      const rawPrice = Number(closeRaw);
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+      byTvSymbol.set(row.s, {
+        price: rawPrice,
+        currency: String(curRaw || '').toUpperCase(),
+        exchange: String(exchRaw || '')
+      });
+    });
+
+    const out = {};
+    const usDate = getLatestUsSessionDateIso();
+
+    positions.forEach((pos) => {
+      const tk = normalizeQuoteTicker(pos.ticker);
+      if (!tk || out[tk]) return;
+      const cands = getUsTvSymbolCandidates(tk, pos.currency);
+      for (const cand of cands) {
+        const hit = byTvSymbol.get(cand.tvSymbol);
+        if (!hit) continue;
+        const finalCur = hit.currency || cand.expectedCurrency || 'USD';
+        const posCur = pos.currency ? String(pos.currency).toUpperCase() : 'USD';
+        if (posCur && finalCur && posCur !== finalCur) continue;
+
+        const tvExch = cand.exchange || hit.exchange || 'EE. UU.';
+        out[tk] = {
+          price: Number(hit.price.toFixed(4)),
+          currency: finalCur,
+          date: usDate,
+          exchange: tvExch,
+          source: `TradingView EE. UU. (${tvExch})`
+        };
+        break;
+      }
+    });
+
+    return out;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Consulta la API en vivo configurada (Modelo Híbrido Finnhub/TradingView EE. UU. + TradingView Europa / Twelve Data).
  */
 export async function fetchOfficialPrevCloseLive(ticker, quotesConfig = {}, expectedCurrency = null) {
   const tk = normalizeQuoteTicker(ticker);
@@ -290,21 +431,30 @@ export async function fetchOfficialPrevCloseLive(ticker, quotesConfig = {}, expe
       return euMap[tk] || null;
     }
 
-    if (!apiKey) return null;
-    const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(tk)}&token=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Finnhub HTTP ${res.status}`);
-    const json = await res.json();
-    const lastOrClose = Number(json.c) > 0 ? Number(json.c) : Number(json.pc);
-    if (!Number.isFinite(lastOrClose) || lastOrClose <= 0) throw new Error(`Finnhub sin cotización para ${tk}`);
-    const dt = json.t ? formatNyDateFromUnix(json.t) : new Date().toISOString().slice(0, 10);
-    return {
-      price: lastOrClose,
-      currency: 'USD',
-      date: dt,
-      exchange: 'EE. UU. (NYSE/NASDAQ)',
-      source: 'Finnhub EE. UU.'
-    };
+    if (apiKey) {
+      try {
+        const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(tk)}&token=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Finnhub HTTP ${res.status}`);
+        const json = await res.json();
+        const lastOrClose = Number(json.c) > 0 ? Number(json.c) : Number(json.pc);
+        if (Number.isFinite(lastOrClose) && lastOrClose > 0) {
+          const dt = json.t ? formatNyDateFromUnix(json.t) : getLatestUsSessionDateIso();
+          return {
+            price: lastOrClose,
+            currency: 'USD',
+            date: dt,
+            exchange: 'EE. UU. (NYSE/NASDAQ)',
+            source: 'Finnhub EE. UU.'
+          };
+        }
+      } catch {
+        // Respaldo automático a TradingView EE. UU. si Finnhub falla o expira la clave
+      }
+    }
+
+    const usMap = await fetchUsQuotesTradingViewBatch([{ ticker: tk, currency: expectedCurrency || 'USD' }]);
+    return usMap[tk] || null;
   }
 
   if (!apiKey) return null;
@@ -428,6 +578,25 @@ export function getMsUntilNext12Cet(now = new Date()) {
   let deltaSec = targetSec - secOfDay;
   if (deltaSec <= 0) deltaSec += 86400;
   return Math.max(5000, deltaSec * 1000);
+}
+
+export const US_QUOTES_SYNC_SLOTS_CET = [
+  [15, 30],
+  [20, 0],
+  [23, 0]
+];
+
+export function getMsUntilNextUsSyncCet(now = new Date(), slots = US_QUOTES_SYNC_SLOTS_CET) {
+  const cet = getMadridCetClock(now);
+  const secOfDay = cet.hour * 3600 + cet.minute * 60 + cet.second;
+  let minDeltaSec = Infinity;
+  for (const [h, m] of slots) {
+    const targetSec = h * 3600 + m * 60 + 5;
+    let deltaSec = targetSec - secOfDay;
+    if (deltaSec <= 0) deltaSec += 86400;
+    if (deltaSec < minDeltaSec) minDeltaSec = deltaSec;
+  }
+  return Math.max(5000, (Number.isFinite(minDeltaSec) ? minDeltaSec : 3600) * 1000);
 }
 
 /**

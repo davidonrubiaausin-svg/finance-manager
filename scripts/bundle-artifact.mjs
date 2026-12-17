@@ -1,8 +1,9 @@
 // Empaquetador sin dependencias que combina la arquitectura modular ES en un único HTML autónomo compatible con CSP estricto
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = '/home/antigravity/patrimonio-app';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const orderedModules = [
   'src/data/seedData.js',

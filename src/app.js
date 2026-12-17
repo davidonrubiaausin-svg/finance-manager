@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.17.1';
+const APP_BUILD_VERSION = '2026.12.17.2';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -18,10 +18,12 @@ import {
   resolveLocalOfficialPrevClose,
   isEuropeanEquityTicker,
   fetchEuropeanQuotesTradingViewBatch,
+  fetchUsQuotesTradingViewBatch,
   fetchOfficialPrevCloseLive,
   applyLocalOfficialQuotesToEquities,
   getMadridCetClock,
   getMsUntilNext12Cet,
+  getMsUntilNextUsSyncCet,
   fetchOfficialEcbFxRate,
   fetchOfficialBitcoinHourlyPrice
 } from './core/marketQuotes.js';
@@ -417,7 +419,7 @@ export function initPatrimonioApp(mountNode) {
     });
   }
 
-  async function syncOfficialQuotes(silent = false) {
+  async function syncOfficialQuotes(silent = false, { usOnly = false } = {}) {
     const data = store.getData();
     const qCfg = data.equitiesConfig?.quotesConfig || { provider: 'BUILTIN', apiKey: '' };
     const provider = qCfg.provider || 'BUILTIN';
@@ -442,7 +444,7 @@ export function initPatrimonioApp(mountNode) {
       const fetchedQuotes = {};
 
       if (isHybrid) {
-        const euPositions = equities.filter((p) => isEuropeanEquityTicker(p.ticker, p.currency));
+        const euPositions = usOnly ? [] : equities.filter((p) => isEuropeanEquityTicker(p.ticker, p.currency));
         const usPositions = equities.filter((p) => !isEuropeanEquityTicker(p.ticker, p.currency));
 
         if (euPositions.length > 0) {
@@ -459,21 +461,43 @@ export function initPatrimonioApp(mountNode) {
           }
         }
 
-        if (hasKey) {
+        const missingUsPositions = [];
+        if (hasKey && usPositions.length > 0) {
           for (const pos of usPositions) {
             try {
               const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg, pos.currency);
               if (live && live.price > 0) {
                 fetchedQuotes[pos.ticker.toUpperCase()] = live;
                 usCount += 1;
+              } else {
+                missingUsPositions.push(pos);
               }
             } catch {
-              // Respaldo al catálogo local para tickers EE. UU. sin respuesta
+              missingUsPositions.push(pos);
             }
+          }
+        } else {
+          missingUsPositions.push(...usPositions);
+        }
+
+        if (missingUsPositions.length > 0) {
+          try {
+            const usTvQuotes = await fetchUsQuotesTradingViewBatch(missingUsPositions);
+            Object.entries(usTvQuotes).forEach(([tk, q]) => {
+              if (q && q.price > 0) {
+                fetchedQuotes[tk] = q;
+                usCount += 1;
+              }
+            });
+          } catch {
+            // Respaldo al catálogo local para tickers EE. UU. sin respuesta
           }
         }
       } else {
-        for (const pos of equities) {
+        const targetPositions = usOnly
+          ? equities.filter((p) => !isEuropeanEquityTicker(p.ticker, p.currency))
+          : equities;
+        for (const pos of targetPositions) {
           try {
             const live = await fetchOfficialPrevCloseLive(pos.ticker, qCfg, pos.currency);
             if (live && live.price > 0) {
@@ -498,7 +522,8 @@ export function initPatrimonioApp(mountNode) {
       if (!silent) {
         const total = usCount + euCount;
         if (isHybrid && total > 0) {
-          store.showToast(`Modelo híbrido: ${usCount} EE. UU. (Finnhub) + ${euCount} Europa (TradingView).`);
+          const usSourceLabel = hasKey ? 'Finnhub/TV' : 'TradingView';
+          store.showToast(`Modelo híbrido: ${usCount} EE. UU. (${usSourceLabel}) + ${euCount} Europa (TradingView).`);
         } else {
           store.showToast(
             total > 0
@@ -520,9 +545,6 @@ export function initPatrimonioApp(mountNode) {
     const hasKey = Boolean(String(qCfg?.apiKey || '').trim());
     if (!qCfg || provider === 'BUILTIN') return;
     if (provider === 'TWELVEDATA' && !hasKey) return;
-    if ((provider === 'FINNHUB' || provider === 'HYBRID_FINNHUB_TV') && !isEuropeanEquityTicker(ticker, expectedCurrency) && !hasKey) {
-      return;
-    }
     try {
       const live = await fetchOfficialPrevCloseLive(ticker, qCfg, expectedCurrency);
       if (live && live.price > 0) {
@@ -541,6 +563,18 @@ export function initPatrimonioApp(mountNode) {
 
   let fxDailyTimer = null;
   let btcHourlyTimer = null;
+  let usQuotesSyncTimer = null;
+
+  function scheduleUsQuotesSync() {
+    if (usQuotesSyncTimer) clearTimeout(usQuotesSyncTimer);
+    usQuotesSyncTimer = setTimeout(async () => {
+      const qCfg = store.getData().equitiesConfig?.quotesConfig;
+      if (qCfg?.provider && qCfg.provider !== 'BUILTIN') {
+        await syncOfficialQuotes(true, { usOnly: true });
+      }
+      scheduleUsQuotesSync();
+    }, getMsUntilNextUsSyncCet());
+  }
 
   async function syncOfficialFx12Cet() {
     try {
@@ -823,9 +857,9 @@ export function initPatrimonioApp(mountNode) {
 
   function syncWithGoogleDriveIfSessionActive() {
     const cfg = loadGdriveConfig();
-    if (!cfg.clientId || !hasValidGdriveToken()) return;
-    if (store.getUi().gdrive?.status === 'conflict') return;
-    connectAndSyncGoogleDrive(cfg.clientId, cfg.autoSync !== false, { silent: true });
+    if (!cfg.clientId || !hasValidGdriveToken()) return Promise.resolve();
+    if (store.getUi().gdrive?.status === 'conflict') return Promise.resolve();
+    return connectAndSyncGoogleDrive(cfg.clientId, cfg.autoSync !== false, { silent: true });
   }
 
   let warnedExpiredDriveToast = false;
@@ -2365,11 +2399,13 @@ export function initPatrimonioApp(mountNode) {
       scheduleDaily12CetFx();
       syncBitcoinHourlySpot();
       scheduleHourlyBtcSync();
-      syncWithGoogleDriveIfSessionActive();
-      const startupQCfg = store.getData().equitiesConfig?.quotesConfig;
-      if (startupQCfg?.provider && startupQCfg.provider !== 'BUILTIN') {
-        syncOfficialQuotes(true);
-      }
+      scheduleUsQuotesSync();
+      Promise.resolve(syncWithGoogleDriveIfSessionActive()).finally(() => {
+        const startupQCfg = store.getData().equitiesConfig?.quotesConfig;
+        if (startupQCfg?.provider && startupQCfg.provider !== 'BUILTIN') {
+          syncOfficialQuotes(true);
+        }
+      });
     }
 
     document.addEventListener('visibilitychange', () => {

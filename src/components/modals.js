@@ -259,14 +259,14 @@ export function renderModalHtml(data, ui) {
             <div>
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Proveedor de cotizaciones oficiales</label>
               <select name="provider" class="ag-select w-full">
-                <option value="HYBRID_FINNHUB_TV" ${qCfg.provider === 'HYBRID_FINNHUB_TV' ? 'selected' : ''}>Modelo Híbrido: Finnhub (EE. UU.) + TradingView (Europa)</option>
-                <option value="FINNHUB" ${qCfg.provider === 'FINNHUB' ? 'selected' : ''}>Finnhub EE. UU. + Europa protegida (TradingView)</option>
+                <option value="HYBRID_FINNHUB_TV" ${qCfg.provider === 'HYBRID_FINNHUB_TV' ? 'selected' : ''}>Modelo Híbrido: EE. UU. (Finnhub/TradingView) + Europa (TradingView)</option>
+                <option value="FINNHUB" ${qCfg.provider === 'FINNHUB' ? 'selected' : ''}>Finnhub / TradingView EE. UU. + Europa protegida (TradingView)</option>
                 <option value="TWELVEDATA" ${qCfg.provider === 'TWELVEDATA' ? 'selected' : ''}>Twelve Data API (EE. UU. y Europa EOD)</option>
                 <option value="BUILTIN" ${qCfg.provider === 'BUILTIN' ? 'selected' : ''}>Catálogo Oficial Integrado (Sin clave API)</option>
               </select>
             </div>
             <div class="p-2.5 rounded-lg text-[11px] leading-relaxed" style="background:var(--ag-primary-soft);border:1px solid var(--ag-primary);color:var(--ag-text-secondary)">
-              <strong>Protección automática EE. UU. vs Europa:</strong> En el modo Híbrido / Finnhub, solo las acciones de <strong>EE. UU.</strong> consultan Finnhub. Los valores europeos (<code>.PA</code>, <code>.AS</code>, <code>.MI</code>, <code>.MC</code>, <code>.DE</code>, divisas <code>EUR</code> y tickers como <code>MC</code>, <code>PLX</code>, <code>RMS</code>) se <strong>excluyen de Finnhub</strong> para evitar colisiones (ej. Protalix/Moelis) y se revisan en <strong>Euronext / Borsa Italiana / TradingView</strong> sin clave adicional.
+              <strong>Protección automática EE. UU. vs Europa:</strong> En el modo Híbrido / Finnhub, las acciones de <strong>EE. UU. (USD)</strong> usan Finnhub si hay clave API o <strong>TradingView EE. UU. (NASDAQ/NYSE)</strong> automáticamente sin clave adicional, con refresco programado a las <strong>15:30, 20:00 y 23:00 CET</strong>. Los valores europeos (<code>.PA</code>, <code>.AS</code>, <code>.MI</code>, <code>.MC</code>, <code>.DE</code>, divisas <code>EUR</code> y tickers como <code>MC</code>, <code>PLX</code>, <code>RMS</code>) se <strong>excluyen de Finnhub</strong> para evitar colisiones y se consultan en <strong>Euronext / Borsa Italiana / TradingView</strong>.
             </div>
             <div>
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Clave API (Finnhub para EE. UU. o Twelve Data)</label>
