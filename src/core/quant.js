@@ -1240,7 +1240,21 @@ export function computeOptionsRiskExposureSeries(
 
     for (let i = 0; i < intervals.length; i++) {
       const iv = intervals[i];
-      if (dNum >= iv.startNum && dNum <= iv.endNum) {
+      let isActiveOnDay = false;
+      if (iv.status === 'Open') {
+        isActiveOnDay = dNum >= iv.startNum && dNum <= iv.endNum;
+      } else if (dNum === todayNum) {
+        // Las operaciones cerradas o expiradas hoy ya no están activas en la exposición actual
+        isActiveOnDay = false;
+      } else if (iv.endNum > iv.startNum) {
+        // Excluir el día de cierre para evitar doble cómputo con nuevas posiciones y reflejar cierre real
+        isActiveOnDay = dNum >= iv.startNum && dNum < iv.endNum;
+      } else {
+        // Operación histórica abierta y cerrada el mismo día pasado
+        isActiveOnDay = dNum === iv.startNum;
+      }
+
+      if (isActiveOnDay) {
         dayTotalEur += iv.totalRiskEur;
         dayExclCcEur += iv.exclCcEur;
         const activeVal = riskMode === 'EXCL_CC' ? iv.exclCcEur : iv.totalRiskEur;
