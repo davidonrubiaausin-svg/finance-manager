@@ -291,9 +291,10 @@ export function renderModalHtml(data, ui) {
 
   // 3) Edición rápida de Efectivo Manual en Liquidez (nunca FX ni cotizaciones de mercado)
   if (modal.type === 'QUICK_NUMBER') {
+    const todayIso = modal.defaultDate || new Date().toISOString().slice(0, 10);
     return `
       <div class="ag-modal-backdrop" data-action="backdrop-close-modal">
-        <div class="ag-modal" style="max-width:400px">
+        <div class="ag-modal" style="max-width:420px">
           <div class="flex items-center justify-between mb-3">
             <h3 class="text-base font-semibold m-0">${modal.title}</h3>
             ${closeBtn}
@@ -303,6 +304,22 @@ export function renderModalHtml(data, ui) {
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">${modal.label}</label>
               <input name="value" type="text" required class="ag-input w-full tabular-nums text-base font-semibold" value="${escapeAttr(modal.initialValue)}" autofocus/>
             </div>
+            ${
+              modal.target === 'CASH_BALANCE'
+                ? `
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Fecha</label>
+                  <input name="eventDate" type="date" class="ag-input w-full text-xs" value="${escapeAttr(todayIso)}"/>
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Comentario (visible en Evolución)</label>
+                  <input name="comment" type="text" class="ag-input w-full text-xs" placeholder="Ej. Entrada de efectivo / Nómina / Prima"/>
+                </div>
+              </div>
+            `
+                : ''
+            }
             ${modal.hint ? `<p class="text-xs m-0" style="color:var(--ag-text-muted)">${modal.hint}</p>` : ''}
             <div class="flex justify-end gap-2 pt-1">
               <button type="button" class="ag-btn" data-action="close-modal">Cancelar</button>
@@ -427,8 +444,12 @@ export function renderModalHtml(data, ui) {
               </div>
             </div>
             <div>
-              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Notas</label>
+              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Notas de la cuenta</label>
               <input name="notes" class="ag-input w-full" value="${escapeAttr(existing?.notes || '')}" placeholder="Ej. Efectivo independiente de opciones"/>
+            </div>
+            <div>
+              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Comentario del movimiento (si varía el saldo · visible en Evolución)</label>
+              <input name="movementComment" class="ag-input w-full" placeholder="Ej. Aportación nueva de efectivo / Reembolso / Prima"/>
             </div>
             <div class="flex justify-end gap-2 pt-2">
               <button type="button" class="ag-btn" data-action="close-modal">Cancelar</button>
@@ -523,6 +544,57 @@ export function renderModalHtml(data, ui) {
             <div class="flex justify-end gap-2 pt-2">
               <button type="button" class="ag-btn" data-action="close-modal">Cancelar</button>
               <button type="submit" class="ag-btn ag-btn-primary">Guardar punto</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  // 7) Modal Registrar Movimiento / Comentario de Montante Total (≥ 01/01/2027)
+  if (modal.type === 'ADD_WEALTH_EVENT') {
+    const todayIso = modal.defaultDate || new Date().toISOString().slice(0, 10);
+    const defaultDate = todayIso >= '2027-01-01' ? todayIso : '2027-01-01';
+    return `
+      <div class="ag-modal-backdrop" data-action="backdrop-close-modal">
+        <div class="ag-modal" style="max-width:460px">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-base font-semibold m-0">Registrar Movimiento o Comentario (≥ 01/01/2027)</h3>
+            ${closeBtn}
+          </div>
+          <p class="text-xs m-0 mb-3" style="color:var(--ag-text-muted)">
+            Anota una entrada o salida de efectivo (o un hito de valoración) para que aparezca con su cantidad, porcentaje y comentario en el gráfico de Evolución de la Cartera.
+          </p>
+          <form id="form-wealth-event" class="space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Fecha (mín. 01/01/2027) *</label>
+                <input type="date" name="date" min="2027-01-01" required class="ag-input w-full" value="${escapeAttr(defaultDate)}"/>
+              </div>
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Tipo de movimiento *</label>
+                <select name="type" class="ag-select w-full">
+                  <option value="CASH_IN">Entrada de efectivo (+)</option>
+                  <option value="CASH_OUT">Salida de efectivo (-)</option>
+                  <option value="MANUAL">Hito / Valoración manual</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Importe del flujo (EUR)</label>
+                <input type="text" name="amountEur" class="ag-input w-full tabular-nums" placeholder="Ej. 10.000,00"/>
+              </div>
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Montante total tras el cambio (opc.)</label>
+                <input type="text" name="totalAfterEur" class="ag-input w-full tabular-nums" placeholder="Auto si se deja vacío"/>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Comentario (visible en el tooltip del gráfico) *</label>
+              <input type="text" name="comment" required class="ag-input w-full" placeholder="Ej. Entrada de efectivo por ahorro mensual / Bonus"/>
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" class="ag-btn" data-action="close-modal">Cancelar</button>
+              <button type="submit" class="ag-btn ag-btn-primary">Guardar en evolución</button>
             </div>
           </form>
         </div>

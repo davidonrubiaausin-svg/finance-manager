@@ -742,4 +742,250 @@ export function mountOptionsRiskChart(container, riskSeries, { showPeak = true }
   });
 }
 
+/**
+ * 6) Gráfico de Evolución de la Cartera por Montante Total (sin ponderar, desde 01/01/2027)
+ * Marca saltos significativos y muestra en el tooltip cantidad, % variado y comentarios de entradas de efectivo.
+ */
+export function mountWealthEvolutionChart(container, wealthSeries = {}, rootShell) {
+  if (!container) return;
+  const points = wealthSeries?.points || [];
+  const cur = wealthSeries?.displayCurrency || 'EUR';
+
+  const width = Math.max(300, container.clientWidth || 760);
+  const height = 270;
+  const padL = width < 480 ? 64 : 84;
+  const padR = 16;
+  const padT = 18;
+  const padB = 30;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const formatYAxisVal = (v) => {
+    if (width < 480 && Math.abs(v) >= 1000) {
+      const sym = cur === 'USD' ? '$' : '€';
+      return `${formatNumberEU(v / 1000, 0)}k ${sym}`;
+    }
+    return formatCurrencyEU(v, cur, 0);
+  };
+
+  if (!points.length) {
+    const emptyTicks = [0, 0.25, 0.5, 0.75, 1];
+    container.innerHTML = `
+      <svg data-chart-empty="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+        ${emptyTicks
+          .map((t) => {
+            const y = padT + plotH - t * plotH;
+            return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>`;
+          })
+          .join('')}
+        <text x="${padL}" y="${height - 6}" text-anchor="start" font-size="12" fill="var(--ag-text-muted)" class="tabular-nums">01/01/2027</text>
+        <text x="${(padL + plotW / 2).toFixed(1)}" y="${(padT + plotH / 2 - 4).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--ag-text-muted)">
+          Gráfica en blanco hasta el 01/01/2027 (montante total sin datos previos)
+        </text>
+      </svg>
+    `;
+    return;
+  }
+
+  let minVal = points[0].totalDisplay;
+  let maxVal = points[0].totalDisplay;
+  points.forEach((pt) => {
+    if (pt.totalDisplay < minVal) minVal = pt.totalDisplay;
+    if (pt.totalDisplay > maxVal) maxVal = pt.totalDisplay;
+  });
+
+  const baseSpan = Math.max(maxVal * 0.04, maxVal - minVal, 1000);
+  const yMin = Math.max(0, minVal - baseSpan * 0.14);
+  const yMax = maxVal + baseSpan * 0.14;
+
+  const xOf = (idx) => padL + (points.length <= 1 ? plotW / 2 : (idx / (points.length - 1)) * plotW);
+  const yOf = (val) => padT + plotH - ((val - yMin) / Math.max(1, yMax - yMin)) * plotH;
+
+  const yTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = yMin + ((yMax - yMin) * i) / 4;
+    yTicks.push({ v, y: yOf(v) });
+  }
+
+  const xTickCount = Math.min(points.length, width < 480 ? 4 : 6);
+  const xTicks = [];
+  const usedIdx = new Set();
+  for (let i = 0; i < xTickCount; i++) {
+    const idx = xTickCount <= 1 ? 0 : Math.round((i * (points.length - 1)) / (xTickCount - 1));
+    if (usedIdx.has(idx)) continue;
+    usedIdx.add(idx);
+    xTicks.push({ idx, x: xOf(idx), label: formatDateEU(points[idx].date) });
+  }
+
+  const lineColor = '#17b8c8';
+  const linePath = points
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(pt.totalDisplay).toFixed(1)}`)
+    .join(' ');
+  const areaPath =
+    points.length > 1
+      ? `${linePath} L${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  const singleDotSvg =
+    points.length === 1
+      ? `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(points[0].totalDisplay).toFixed(1)}" r="5" fill="${lineColor}" stroke="var(--ag-surface)" stroke-width="2"/>`
+      : '';
+
+  const jumpMarkersSvg = points
+    .map((pt, idx) => {
+      if (!pt.isSignificantJump) return '';
+      const cx = xOf(idx).toFixed(1);
+      const cy = yOf(pt.totalDisplay).toFixed(1);
+      const isPos = pt.deltaEur >= 0;
+      const fill = isPos ? '#22c58b' : '#ef4444';
+      const ring = pt.hasComment
+        ? `<circle cx="${cx}" cy="${cy}" r="7.2" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-opacity="0.9"/>`
+        : '';
+      return `${ring}<circle cx="${cx}" cy="${cy}" r="4.2" fill="${fill}" stroke="var(--ag-surface)" stroke-width="1.5"/>`;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <svg data-chart-interactive="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+      ${yTicks
+        .map(
+          (t) => `
+        <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${width - padR}" y2="${t.y.toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>
+        <text x="${padL - 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${formatYAxisVal(t.v)}</text>
+      `
+        )
+        .join('')}
+      ${areaPath ? `<path d="${areaPath}" fill="${lineColor}" fill-opacity="0.11"></path>` : ''}
+      ${points.length > 1 ? `<path d="${linePath}" fill="none" stroke="${lineColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : singleDotSvg}
+      ${jumpMarkersSvg}
+      ${xTicks
+        .map(
+          (t, i) => `
+        <text x="${t.x.toFixed(1)}" y="${height - 6}" text-anchor="${i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      <line class="ag-wealth-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--ag-text-secondary)" stroke-width="1" stroke-dasharray="3 3" style="opacity:0"/>
+      <g class="ag-wealth-dots"></g>
+      <rect class="ag-wealth-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;touch-action:pan-y"/>
+    </svg>
+  `;
+
+  const svg = container.querySelector('svg');
+  const hit = svg.querySelector('.ag-wealth-hit');
+  const cross = svg.querySelector('.ag-wealth-cross');
+  const dotsG = svg.querySelector('.ag-wealth-dots');
+
+  function updateHover(clientX, clientY) {
+    const rect = svg.getBoundingClientRect();
+    const scaleX = width / Math.max(1, rect.width);
+    const relX = (clientX - rect.left) * scaleX - padL;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
+    const idx = points.length <= 1 ? 0 : Math.round(ratio * (points.length - 1));
+    const pt = points[idx];
+    if (!pt) return;
+
+    const prev = idx > 0 ? points[idx - 1] : null;
+    const cx = xOf(idx);
+    const cy = yOf(pt.totalDisplay);
+    cross.setAttribute('x1', cx.toFixed(1));
+    cross.setAttribute('x2', cx.toFixed(1));
+    cross.style.opacity = '0.75';
+
+    const dotFill = pt.isSignificantJump ? (pt.deltaEur >= 0 ? '#22c58b' : '#ef4444') : lineColor;
+    dotsG.innerHTML = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.4" fill="${dotFill}" stroke="var(--ag-surface)" stroke-width="2"/>`;
+
+    const deltaColor = pt.deltaDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+    const cumColor = pt.cumDeltaDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+
+    const eventsHtml =
+      pt.events && pt.events.length
+        ? `
+        <div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+          <div style="font-size:11px;font-weight:600;color:var(--ag-amber);margin-bottom:3px">
+            Movimientos y comentarios (${pt.events.length})
+          </div>
+          ${pt.events
+            .map((ev) => {
+              const typeLabel =
+                ev.type === 'CASH_IN'
+                  ? 'Entrada de efectivo'
+                  : ev.type === 'CASH_OUT'
+                  ? 'Salida de efectivo'
+                  : escapeAttr(ev.source || 'Registro');
+              const hasDelta = Math.abs(Number(ev.deltaDisplay) || 0) > 0.01;
+              const evColor = (Number(ev.deltaDisplay) || 0) >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+              const commentSafe = ev.comment ? escapeAttr(ev.comment) : '';
+              return `
+                <div style="font-size:11px;margin-top:3px;line-height:1.35">
+                  <div style="display:flex;justify-content:space-between;gap:10px">
+                    <span style="color:var(--ag-text-secondary);font-weight:600">${typeLabel}</span>
+                    ${hasDelta ? `<strong class="tabular-nums" style="color:${evColor}">${formatCurrencyEU(ev.deltaDisplay, cur, 2, true)}</strong>` : ''}
+                  </div>
+                  ${commentSafe ? `<div style="margin-top:2px;color:var(--ag-text)">“${commentSafe}”</div>` : ''}
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+        : '';
+
+    const jumpBadge = pt.isSignificantJump
+      ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:999px;background:${pt.deltaEur >= 0 ? 'var(--ag-positive-soft)' : 'var(--ag-negative-soft)'};color:${deltaColor};font-weight:600">${pt.hasComment ? 'Salto · Comentario' : 'Salto significativo'}</span>`
+      : '';
+
+    const html = `
+      <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px;display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <span>Fecha: ${formatDateEU(pt.date)}</span>
+        ${jumpBadge}
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:14px">
+        <span><span style="color:${lineColor}">●</span> Montante Total:</span>
+        <strong class="tabular-nums">${formatCurrencyEU(pt.totalDisplay, cur)}</strong>
+      </div>
+      ${
+        prev
+          ? `<div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px">
+              <span>Variación (${formatDateEU(prev.date)} →):</span>
+              <strong class="tabular-nums" style="color:${deltaColor}">${formatCurrencyEU(pt.deltaDisplay, cur, 2, true)} (${formatPctEU(pt.deltaPct, 2, false, true)})</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;gap:14px;margin-top:2px;font-size:11px;color:var(--ag-text-secondary)">
+              <span>Acumulado desde ${formatDateEU(points[0].date)}:</span>
+              <span class="tabular-nums" style="color:${cumColor}">${formatCurrencyEU(pt.cumDeltaDisplay, cur, 2, true)} (${formatPctEU(pt.cumDeltaPct, 2, false, true)})</span>
+            </div>`
+          : `<div style="margin-top:3px;font-size:11px;color:var(--ag-text-muted)">Inicio de serie (01/01/2027+)</div>`
+      }
+      ${eventsHtml}
+    `;
+    showTooltip(clientX, clientY, html, rootShell);
+  }
+
+  hit.addEventListener('mousemove', (e) => updateHover(e.clientX, e.clientY));
+  hit.addEventListener('mouseleave', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+  hit.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener('touchend', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+}
+
 export { escapeAttr };

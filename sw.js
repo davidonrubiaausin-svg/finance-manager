@@ -1,6 +1,6 @@
 // Service Worker ligero para habilitar instalación nativa PWA (Android/Desktop) con actualización inmediata
-const FM_BUILD_VERSION = '2026.12.16.4';
-const FM_CACHE_NAME = 'finance-manager-shell-v10';
+const FM_BUILD_VERSION = '2026.12.17.1';
+const FM_CACHE_NAME = 'finance-manager-shell-v11';
 const FM_SHELL_ASSETS = [
   './',
   './index.html',

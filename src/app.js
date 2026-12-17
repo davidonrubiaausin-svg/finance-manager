@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.16.4';
+const APP_BUILD_VERSION = '2026.12.17.1';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -25,7 +25,7 @@ import {
   fetchOfficialEcbFxRate,
   fetchOfficialBitcoinHourlyPrice
 } from './core/marketQuotes.js';
-import { computeGlobalPortfolio } from './core/quant.js';
+import { computeGlobalPortfolio, recordWealthEvent, getCurrentSpainDateIso } from './core/quant.js';
 import { parseOptionsTrackerXlsx, parseDividendsTrackerXlsx } from './core/xlsxParser.js';
 import { downloadXlsxFile } from './core/xlsxExport.js';
 import { buildChangeTrackWorkbookSheets } from './core/changeTracker.js';
@@ -1134,9 +1134,37 @@ export function initPatrimonioApp(mountNode) {
       return;
     }
 
+    if (action === 'toggle-dash-section') {
+      hideTooltip();
+      const sec = actionEl.getAttribute('data-section');
+      if (sec) {
+        store.updateUi((u) => {
+          const cur = u.dashCollapsed || { dist: false, norm: false, wealth: false, income: false };
+          u.dashCollapsed = { ...cur, [sec]: !cur[sec] };
+          if (sec === 'dist' && !cur[sec] && u.openDropdown === 'dist-subconcepts') {
+            u.openDropdown = null;
+          }
+        });
+      }
+      return;
+    }
+
     if (action === 'set-bench-range') {
       const r = actionEl.getAttribute('data-range');
       store.updateUi((u) => { u.benchRange = r; });
+      return;
+    }
+
+    if (action === 'set-wealth-range') {
+      const r = actionEl.getAttribute('data-range');
+      store.updateUi((u) => { u.wealthRange = r; });
+      return;
+    }
+
+    if (action === 'open-wealth-event-modal') {
+      store.updateUi((u) => {
+        u.modal = { type: 'ADD_WEALTH_EVENT', defaultDate: getCurrentSpainDateIso() };
+      });
       return;
     }
 
@@ -1377,6 +1405,7 @@ export function initPatrimonioApp(mountNode) {
           title: `Ajuste Manual · ${acc.broker}`,
           label: `Nuevo saldo efectivo (${acc.currency}) en ${acc.accountName}`,
           initialValue: formatNumberEU(acc.balance, 2),
+          defaultDate: getCurrentSpainDateIso(),
           hint: 'Actualiza aquí manualmente tras cobrar/pagar primas de opciones o dividendos.'
         };
       });
@@ -2084,17 +2113,33 @@ export function initPatrimonioApp(mountNode) {
 
       const acc = store.getData().liquidity.find((a) => a.id === id);
       if (!acc) return;
-      const prevBal = acc.balance;
+      const prevBal = Number(acc.balance) || 0;
+      const newBal = Math.max(0, numVal);
+      const comment = String(fd.get('comment') || '').trim();
+      const eventDate = String(fd.get('eventDate') || getCurrentSpainDateIso()).trim() || getCurrentSpainDateIso();
+      const deltaBal = newBal - prevBal;
+
       store.mutateLiquidityWithUndo(
         `Ajuste saldo ${acc.broker}`,
         (d) => {
           const item = d.liquidity.find((a) => a.id === id);
           if (item) {
-            item.balance = Math.max(0, numVal);
-            item.lastUpdated = new Date().toISOString().slice(0, 10);
+            item.balance = newBal;
+            item.lastUpdated = eventDate;
+          }
+          const fx = Number(d.meta?.usdToEur) || 0.92421;
+          const deltaEur = convertCurrency(deltaBal, acc.currency, 'EUR', fx);
+          if (Math.abs(deltaEur) > 0.01 || comment) {
+            recordWealthEvent(d, {
+              date: eventDate,
+              deltaEur,
+              type: deltaEur >= 0 ? 'CASH_IN' : 'CASH_OUT',
+              source: `Liquidez · ${acc.broker}`,
+              comment
+            });
           }
         },
-        `${acc.accountName || 'Cuenta'}: ${formatCurrencyEU(prevBal, acc.currency)} → ${formatCurrencyEU(Math.max(0, numVal), acc.currency)}`
+        `${acc.accountName || 'Cuenta'}: ${formatCurrencyEU(prevBal, acc.currency)} → ${formatCurrencyEU(newBal, acc.currency)}${comment ? ` · "${comment}"` : ''}`
       );
       store.updateUi((u) => {
         u.modal = null;
@@ -2157,8 +2202,13 @@ export function initPatrimonioApp(mountNode) {
       const currency = String(fd.get('currency') || 'EUR').toUpperCase();
       const balance = Math.max(0, parseNumberFlexible(fd.get('balance')));
       const apy = Math.max(0, parseNumberFlexible(fd.get('apy')));
-      const lastUpdated = String(fd.get('lastUpdated') || new Date().toISOString().slice(0, 10));
+      const lastUpdated = String(fd.get('lastUpdated') || getCurrentSpainDateIso());
       const notes = String(fd.get('notes') || '').trim();
+      const movementComment = String(fd.get('movementComment') || '').trim();
+      const prevAcc = id ? store.getData().liquidity.find((a) => a.id === id) : null;
+      const prevEur = prevAcc
+        ? convertCurrency(Number(prevAcc.balance) || 0, prevAcc.currency, 'EUR', store.getData().meta?.usdToEur || 0.92421)
+        : 0;
 
       store.mutateLiquidityWithUndo(
         id ? `Edición ${broker}` : `Alta ${broker}`,
@@ -2179,8 +2229,21 @@ export function initPatrimonioApp(mountNode) {
           } else {
             d.liquidity.push(accObj);
           }
+          const fx = Number(d.meta?.usdToEur) || 0.92421;
+          const newEur = convertCurrency(balance, currency, 'EUR', fx);
+          const deltaEur = newEur - prevEur;
+          const effComment = movementComment || (!id ? notes : '');
+          if (Math.abs(deltaEur) > 0.01 || movementComment) {
+            recordWealthEvent(d, {
+              date: lastUpdated,
+              deltaEur,
+              type: deltaEur >= 0 ? 'CASH_IN' : 'CASH_OUT',
+              source: `Liquidez · ${broker}`,
+              comment: effComment
+            });
+          }
         },
-        `${accountName || 'Cuenta'} · ${formatCurrencyEU(balance, currency)}`
+        `${accountName || 'Cuenta'} · ${formatCurrencyEU(balance, currency)}${movementComment ? ` · "${movementComment}"` : ''}`
       );
       store.updateUi((u) => {
         u.modal = null;
@@ -2228,6 +2291,48 @@ export function initPatrimonioApp(mountNode) {
       store.updateUi((u) => {
         u.modal = null;
         u.toast = { type: 'success', message: `Corte Base 100 (${date}) registrado.` };
+      });
+      return;
+    }
+
+    if (form.id === 'form-wealth-event') {
+      const date = String(fd.get('date') || '');
+      if (date < '2027-01-01') {
+        store.showToast('La fecha debe ser igual o posterior al 01/01/2027.', 'error');
+        return;
+      }
+      const type = String(fd.get('type') || 'CASH_IN');
+      const rawAmount = parseNumberFlexible(fd.get('amountEur')) || 0;
+      const deltaEur =
+        type === 'CASH_OUT'
+          ? -Math.abs(rawAmount)
+          : type === 'CASH_IN'
+          ? Math.abs(rawAmount)
+          : rawAmount;
+      const totalRaw = String(fd.get('totalAfterEur') || '').trim();
+      const totalAfterEur = totalRaw ? Math.max(0, parseNumberFlexible(totalRaw)) : null;
+      const comment = String(fd.get('comment') || '').trim();
+
+      store.updateData((d) => {
+        recordWealthEvent(d, {
+          date,
+          deltaEur,
+          totalAfterEur,
+          type,
+          source: type === 'MANUAL' ? 'Hito manual' : 'Movimiento efectivo',
+          comment
+        });
+      }, true, {
+        audit: {
+          category: 'Resumen Global',
+          action: `Evolución Cartera (${formatDateEU(date)})`,
+          detail: `${deltaEur !== 0 ? `${formatCurrencyEU(deltaEur, 'EUR', 2, true)} · ` : ''}${comment}`,
+          source: 'Edición usuario'
+        }
+      });
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: `Movimiento registrado en Evolución de la Cartera (${formatDateEU(date)}).` };
       });
     }
   });

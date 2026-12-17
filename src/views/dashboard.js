@@ -11,12 +11,14 @@ import {
   computeDrawdownStats,
   computePeriodPerformanceMetrics,
   computeNetIncomeMetrics,
+  computePortfolioWealthEvolutionSeries,
   getAvailableKpiYears
 } from '../core/quant.js';
 import {
   SERIES_PALETTE,
   mountNormalizedChart,
   mountMonthlyIncomeChart,
+  mountWealthEvolutionChart,
   renderUnifiedDistributionHtml,
   escapeAttr
 } from '../components/charts.js';
@@ -81,6 +83,23 @@ export function renderDashboardView(data, ui) {
 
   // Serie normalizada Base 100 (>= 01/01/2027) para gráfico principal
   const normSeries = filterAndNormalizeSeries(data.performanceSeries, ui.benchRange, data.meta.benchmarkHorizon);
+
+  // Serie de evolución por montante total sin ponderar (>= 01/01/2027)
+  const wealthSeries = computePortfolioWealthEvolutionSeries(data, ui.wealthRange || 'ALL');
+
+  const collapsed = ui.dashCollapsed || { dist: false, norm: false, wealth: false, income: false };
+  const renderCollapseBtn = (sectionKey, isClosed) => `
+    <button
+      type="button"
+      class="ag-btn py-1 px-2.5 text-xs shrink-0"
+      data-action="toggle-dash-section"
+      data-section="${sectionKey}"
+      aria-expanded="${isClosed ? 'false' : 'true'}"
+      title="${isClosed ? 'Expandir bloque' : 'Contraer bloque'}"
+    >
+      <span>${isClosed ? '▾ Expandir' : '▴ Contraer'}</span>
+    </button>
+  `;
 
   // Distribución unificada según concepto y filtro de subconceptos
   const concept = ui.distConcept || 'assetClass';
@@ -393,263 +412,356 @@ export function renderDashboardView(data, ui) {
       }
 
       <!-- 2. Gráfico Unificado de Distribución (Barra Horizontal Ancho Completo) -->
-      <div class="ag-card">
-        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div>
-            <h2 class="text-base font-semibold m-0">Distribución Patrimonial Unificada</h2>
-            <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+      <div class="ag-card" id="dash-dist-card">
+        <div class="flex items-center justify-between gap-3 ${collapsed.dist ? '' : 'mb-3'}">
+          <h2 class="text-base font-semibold m-0">Distribución Patrimonial Unificada</h2>
+          ${renderCollapseBtn('dist', Boolean(collapsed.dist))}
+        </div>
+        ${
+          collapsed.dist
+            ? ''
+            : `
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <p class="text-xs m-0" style="color:var(--ag-text-muted)">
               Barra horizontal a ancho completo · Pasa el cursor sobre cada bloque para inspeccionar importes y pesos
             </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <!-- Desplegable 1: Concepto principal -->
-            <select id="dist-concept-select" class="ag-select" aria-label="Concepto de distribución">
-              <option value="assetClass" ${concept === 'assetClass' ? 'selected' : ''}>Clase de activo</option>
-              <option value="currency" ${concept === 'currency' ? 'selected' : ''}>Exposición por Divisa</option>
-              <option value="position" ${concept === 'position' ? 'selected' : ''}>Distribución por posición</option>
-            </select>
+            <div class="flex flex-wrap items-center gap-2">
+              <!-- Desplegable 1: Concepto principal -->
+              <select id="dist-concept-select" class="ag-select" aria-label="Concepto de distribución">
+                <option value="assetClass" ${concept === 'assetClass' ? 'selected' : ''}>Clase de activo</option>
+                <option value="currency" ${concept === 'currency' ? 'selected' : ''}>Exposición por Divisa</option>
+                <option value="position" ${concept === 'position' ? 'selected' : ''}>Distribución por posición</option>
+              </select>
 
-            <!-- Desplegable 2: Subconceptos dinámicos con selección parcial o total -->
-            <div class="ag-dropdown-wrap">
-              <button type="button" class="ag-btn" data-action="toggle-dropdown" data-dropdown-id="dist-subconcepts">
-                <span>Filtrar ${concept === 'assetClass' ? 'clases' : concept === 'currency' ? 'divisas' : 'posiciones'} (${filteredDistItems.length}/${allConceptItems.length})</span>
-                <span>▾</span>
-              </button>
-              ${
-                ui.openDropdown === 'dist-subconcepts'
-                  ? `
-                <div class="ag-dropdown-panel">
-                  <div class="flex items-center justify-between gap-2 pb-2 mb-2" style="border-bottom:1px solid var(--ag-border)">
-                    <span class="text-xs font-semibold">${conceptLabels[concept]}</span>
-                    <div class="flex items-center gap-1.5">
-                      <button type="button" class="text-xs underline cursor-pointer bg-transparent border-0" style="color:var(--ag-primary)" data-action="dist-select-all">Todos</button>
-                      ${
-                        concept === 'position'
-                          ? `<button type="button" class="text-xs underline cursor-pointer bg-transparent border-0" style="color:var(--ag-text-secondary)" data-action="dist-select-top5">Top 5</button>`
-                          : ''
-                      }
+              <!-- Desplegable 2: Subconceptos dinámicos con selección parcial o total -->
+              <div class="ag-dropdown-wrap">
+                <button type="button" class="ag-btn" data-action="toggle-dropdown" data-dropdown-id="dist-subconcepts">
+                  <span>Filtrar ${concept === 'assetClass' ? 'clases' : concept === 'currency' ? 'divisas' : 'posiciones'} (${filteredDistItems.length}/${allConceptItems.length})</span>
+                  <span>▾</span>
+                </button>
+                ${
+                  ui.openDropdown === 'dist-subconcepts'
+                    ? `
+                  <div class="ag-dropdown-panel">
+                    <div class="flex items-center justify-between gap-2 pb-2 mb-2" style="border-bottom:1px solid var(--ag-border)">
+                      <span class="text-xs font-semibold">${conceptLabels[concept]}</span>
+                      <div class="flex items-center gap-1.5">
+                        <button type="button" class="text-xs underline cursor-pointer bg-transparent border-0" style="color:var(--ag-primary)" data-action="dist-select-all">Todos</button>
+                        ${
+                          concept === 'position'
+                            ? `<button type="button" class="text-xs underline cursor-pointer bg-transparent border-0" style="color:var(--ag-text-secondary)" data-action="dist-select-top5">Top 5</button>`
+                            : ''
+                        }
+                      </div>
+                    </div>
+                    <div class="space-y-1.5">
+                      ${allConceptItems
+                        .map(
+                          (item) => `
+                        <label class="flex items-center justify-between gap-2 text-xs py-1 px-1.5 rounded cursor-pointer hover:opacity-90" style="background:var(--ag-surface-2)">
+                          <span class="flex items-center gap-2 min-w-0">
+                            <input type="checkbox" data-action="dist-toggle-key" data-key="${escapeAttr(item.key)}" ${activeSet.has(item.key) ? 'checked' : ''}/>
+                            <span class="truncate">${item.label}</span>
+                          </span>
+                          <span class="tabular-nums" style="color:var(--ag-text-muted)">${formatPctEU(item.pct, 1)}</span>
+                        </label>
+                      `
+                        )
+                        .join('')}
                     </div>
                   </div>
-                  <div class="space-y-1.5">
-                    ${allConceptItems
-                      .map(
-                        (item) => `
-                      <label class="flex items-center justify-between gap-2 text-xs py-1 px-1.5 rounded cursor-pointer hover:opacity-90" style="background:var(--ag-surface-2)">
-                        <span class="flex items-center gap-2 min-w-0">
-                          <input type="checkbox" data-action="dist-toggle-key" data-key="${escapeAttr(item.key)}" ${activeSet.has(item.key) ? 'checked' : ''}/>
-                          <span class="truncate">${item.label}</span>
-                        </span>
-                        <span class="tabular-nums" style="color:var(--ag-text-muted)">${formatPctEU(item.pct, 1)}</span>
-                      </label>
-                    `
-                      )
-                      .join('')}
-                  </div>
-                </div>
-              `
-                  : ''
-              }
+                `
+                    : ''
+                }
+              </div>
             </div>
           </div>
-        </div>
 
-        ${renderUnifiedDistributionHtml(filteredDistItems, gp.netWorthDisplay, cur)}
+          ${renderUnifiedDistributionHtml(filteredDistItems, gp.netWorthDisplay, cur)}
+        `
+        }
       </div>
 
       <!-- 3. Evolución Patrimonial Normalizada (Base 100 desde 01/01/2027) -->
-      <div class="ag-card">
-        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
-          <div>
+      <div class="ag-card" id="dash-norm-card">
+        <div class="flex items-center justify-between gap-3 ${collapsed.norm ? '' : 'mb-3'}">
+          <h2 class="text-base font-semibold m-0">Evolución Patrimonial Normalizada (Base 100)</h2>
+          ${renderCollapseBtn('norm', Boolean(collapsed.norm))}
+        </div>
+        ${
+          collapsed.norm
+            ? ''
+            : `
+          <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="ag-badge ag-badge-info">Inicio fijo: 01/01/2027</span>
+              </div>
+              <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
+                ${
+                  normSeries.points.length
+                    ? `Ventana activa: ${formatDateEU(normSeries.startDate)} → ${formatDateEU(normSeries.endDate)} · Activa o desactiva cualquiera de los 4 indicadores`
+                    : 'Pendiente de inicio (01/01/2027) · La cartera y los índices permanecerán en blanco hasta el 01/01/2027'
+                }
+              </p>
+            </div>
+
             <div class="flex flex-wrap items-center gap-2">
-              <h2 class="text-base font-semibold m-0">Evolución Patrimonial Normalizada (Base 100)</h2>
-              <span class="ag-badge ag-badge-info">Inicio fijo: 01/01/2027</span>
-            </div>
-            <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
-              ${
-                normSeries.points.length
-                  ? `Ventana activa: ${formatDateEU(normSeries.startDate)} → ${formatDateEU(normSeries.endDate)} · Activa o desactiva cualquiera de los 4 indicadores`
-                  : 'Pendiente de inicio (01/01/2027) · La cartera y los índices permanecerán en blanco hasta el 01/01/2027'
-              }
-            </p>
-          </div>
+              <select id="bench-horizon-select" class="ag-select text-xs" title="Horizonte de datos desde el 01/01/2027">
+                <option value="2027" ${data.meta.benchmarkHorizon === '2027' ? 'selected' : ''}>Serie 2027 (Año 1)</option>
+                <option value="5Y" ${data.meta.benchmarkHorizon === '5Y' ? 'selected' : ''}>Serie Multianual (2027–2032)</option>
+              </select>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="bench-horizon-select" class="ag-select text-xs" title="Horizonte de datos desde el 01/01/2027">
-              <option value="2027" ${data.meta.benchmarkHorizon === '2027' ? 'selected' : ''}>Serie 2027 (Año 1)</option>
-              <option value="5Y" ${data.meta.benchmarkHorizon === '5Y' ? 'selected' : ''}>Serie Multianual (2027–2032)</option>
-            </select>
+              <button type="button" class="ag-btn" data-action="open-snapshot-modal" title="Añadir un corte de valoración real a partir del 01/01/2027">
+                + Corte 2027+
+              </button>
 
-            <button type="button" class="ag-btn" data-action="open-snapshot-modal" title="Añadir un corte de valoración real a partir del 01/01/2027">
-              + Corte 2027+
-            </button>
-
-            <div class="ag-seg-group" role="group" aria-label="Rango temporal evolución">
-              ${benchRanges
-                .map(
-                  (r) => `
-                <button type="button" class="ag-seg-btn ${ui.benchRange === r.id ? 'active' : ''}" data-action="set-bench-range" data-range="${r.id}">
-                  ${r.label}
-                </button>
-              `
-                )
-                .join('')}
+              <div class="ag-seg-group" role="group" aria-label="Rango temporal evolución">
+                ${benchRanges
+                  .map(
+                    (r) => `
+                  <button type="button" class="ag-seg-btn ${ui.benchRange === r.id ? 'active' : ''}" data-action="set-bench-range" data-range="${r.id}">
+                    ${r.label}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
             </div>
           </div>
-        </div>
 
-        <!-- Toggles individuales de los 4 indicadores -->
-        <div class="flex flex-wrap items-center gap-2 mb-3">
-          ${indicators
-            .map((ind) => {
-              const isActive = Boolean(ui.activeIndicators[ind.key]);
-              const hasPts = normSeries.points.length > 0;
-              const val = hasPts ? (Number(lastPt[ind.key]) || 100) : null;
-              const diffPct = val !== null ? val - 100 : null;
-              return `
-                <button
-                  type="button"
-                  data-action="toggle-indicator"
-                  data-indicator="${ind.key}"
-                  class="ag-btn"
-                  style="opacity:${isActive ? '1' : '0.45'};border-color:${isActive ? ind.color : 'var(--ag-border)'}"
-                >
-                  <span style="width:9px;height:9px;border-radius:50%;background:${ind.color};display:inline-block"></span>
-                  <span>${ind.label}</span>
-                  ${
-                    hasPts
-                      ? `<span class="tabular-nums font-semibold" style="color:${diffPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
-                          ${formatNumberEUFromBase(val)} (${formatPctEU(diffPct, 1, false, true)})
-                        </span>`
-                      : `<span class="tabular-nums font-semibold" style="color:var(--ag-text-muted)">—</span>`
-                  }
-                </button>
-              `;
-            })
-            .join('')}
-        </div>
+          <!-- Toggles individuales de los 4 indicadores -->
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            ${indicators
+              .map((ind) => {
+                const isActive = Boolean(ui.activeIndicators[ind.key]);
+                const hasPts = normSeries.points.length > 0;
+                const val = hasPts ? (Number(lastPt[ind.key]) || 100) : null;
+                const diffPct = val !== null ? val - 100 : null;
+                return `
+                  <button
+                    type="button"
+                    data-action="toggle-indicator"
+                    data-indicator="${ind.key}"
+                    class="ag-btn"
+                    style="opacity:${isActive ? '1' : '0.45'};border-color:${isActive ? ind.color : 'var(--ag-border)'}"
+                  >
+                    <span style="width:9px;height:9px;border-radius:50%;background:${ind.color};display:inline-block"></span>
+                    <span>${ind.label}</span>
+                    ${
+                      hasPts
+                        ? `<span class="tabular-nums font-semibold" style="color:${diffPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
+                            ${formatNumberEUFromBase(val)} (${formatPctEU(diffPct, 1, false, true)})
+                          </span>`
+                        : `<span class="tabular-nums font-semibold" style="color:var(--ag-text-muted)">—</span>`
+                    }
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
 
-        <div id="dashboard-normalized-chart" class="w-full"></div>
+          <div id="dashboard-normalized-chart" class="w-full"></div>
+        `
+        }
       </div>
 
-      <!-- 4. Marcador de Rentas Netas Generadas (Ancho completo · Solo lectura · Diferencia Opciones Cerradas/Exp. vs Abiertas) -->
-      <div class="ag-card">
-        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
-          <div>
+      <!-- 4. Evolución de la Cartera (Montante Total sin ponderar, desde 01/01/2027) -->
+      <div class="ag-card" id="dash-wealth-card">
+        <div class="flex items-center justify-between gap-3 ${collapsed.wealth ? '' : 'mb-3'}">
+          <h2 class="text-base font-semibold m-0">Evolución de la Cartera (Montante Total)</h2>
+          ${renderCollapseBtn('wealth', Boolean(collapsed.wealth))}
+        </div>
+        ${
+          collapsed.wealth
+            ? ''
+            : `
+          <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="ag-badge ag-badge-info">Sin ponderar · Inicio fijo: 01/01/2027</span>
+                ${
+                  wealthSeries.points.length && wealthSeries.significantCount > 0
+                    ? `<span class="ag-badge ag-badge-pos">${wealthSeries.significantCount} saltos destacados</span>`
+                    : ''
+                }
+              </div>
+              <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
+                ${
+                  wealthSeries.points.length
+                    ? `Ventana: ${formatDateEU(wealthSeries.startDate)} → ${formatDateEU(wealthSeries.endDate)} · Pasa el cursor sobre cualquier punto o salto para ver importe, % de variación y comentarios de entradas de efectivo`
+                    : 'Pendiente de inicio (01/01/2027) · Mostrará el montante total sin ponderar desde el 01/01/2027 con saltos y comentarios'
+                }
+              </p>
+            </div>
+
             <div class="flex flex-wrap items-center gap-2">
-              <h2 class="text-base font-semibold m-0">Marcador de Rentas Netas Generadas</h2>
-              <span class="ag-badge ag-badge-neutral" title="Este marcador no es editable directamente; se calcula en tiempo real desde las pestañas Opciones y Dividendos">
-                Solo lectura · Sync Opciones + Dividendos
-              </span>
+              <button type="button" class="ag-btn" data-action="open-wealth-event-modal" title="Registrar entrada/salida de efectivo o comentario en la evolución desde 01/01/2027">
+                + Movimiento / Comentario
+              </button>
+
+              <div class="ag-seg-group" role="group" aria-label="Rango temporal montante total">
+                ${benchRanges
+                  .map(
+                    (r) => `
+                  <button type="button" class="ag-seg-btn ${(ui.wealthRange || 'ALL') === r.id ? 'active' : ''}" data-action="set-wealth-range" data-range="${r.id}">
+                    ${r.label}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
             </div>
-            <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
-              Contabiliza únicamente primas de opciones <strong>cerradas o expiradas</strong> (${data.meta.irpfMode === 'FLAT_21' ? '21% fijo' : `IRPF tramos · ${formatPctEU(markerIncome.effectiveIrpfRate, 2, true)} ef.`}) + dividendos NETOS con <code>In Portfolio = Yes</code> (${formatDateEU(markerIncome.startIso)} → ${formatDateEU(markerIncome.endIso)}). Las opciones abiertas quedan excluidas.
-            </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <select class="ag-select text-xs" data-action="change-irpf-mode" title="Método de cálculo de IRPF sobre primas de opciones">
-              <option value="PROGRESSIVE" ${data.meta.irpfMode !== 'FLAT_21' ? 'selected' : ''}>IRPF: Tramos ahorro (19–30%)</option>
-              <option value="FLAT_21" ${data.meta.irpfMode === 'FLAT_21' ? 'selected' : ''}>IRPF: Tipo fijo (21%)</option>
-            </select>
-            <select id="income-ref-year-select" class="ag-select text-xs" title="Periodo o año de referencia para el marcador de rentas">
-              <option value="YTD" ${incomeRef === 'YTD' || incomeRef === '2026' ? 'selected' : ''}>Ref: YTD (${activeCalYear})</option>
-              ${availableYears.map((yr) => `<option value="${yr}" ${incomeRef === yr ? 'selected' : ''}>Año ${yr}</option>`).join('')}
-            </select>
-            <div class="ag-seg-group" role="group" aria-label="Filtro temporal rentas">
-              ${incomeRanges
-                .map(
-                  (r) => `
-                <button type="button" class="ag-seg-btn ${ui.incomeRange === r.id ? 'active' : ''}" data-action="set-income-range" data-range="${r.id}">
-                  ${r.label}
-                </button>
-              `
-                )
-                .join('')}
-            </div>
-          </div>
+          <div id="dashboard-wealth-chart" class="w-full"></div>
+        `
+        }
+      </div>
+
+      <!-- 5. Marcador de Rentas Netas Generadas (Ancho completo · Solo lectura · Diferencia Opciones Cerradas/Exp. vs Abiertas) -->
+      <div class="ag-card" id="dash-income-card">
+        <div class="flex items-center justify-between gap-3 ${collapsed.income ? '' : 'mb-3'}">
+          <h2 class="text-base font-semibold m-0">Marcador de Rentas Netas Generadas</h2>
+          ${renderCollapseBtn('income', Boolean(collapsed.income))}
         </div>
+        ${
+          collapsed.income
+            ? ''
+            : `
+          <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="ag-badge ag-badge-neutral" title="Este marcador no es editable directamente; se calcula en tiempo real desde las pestañas Opciones y Dividendos">
+                  Solo lectura · Sync Opciones + Dividendos
+                </span>
+              </div>
+              <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
+                Contabiliza únicamente primas de opciones <strong>cerradas o expiradas</strong> (${data.meta.irpfMode === 'FLAT_21' ? '21% fijo' : `IRPF tramos · ${formatPctEU(markerIncome.effectiveIrpfRate, 2, true)} ef.`}) + dividendos NETOS con <code>In Portfolio = Yes</code> (${formatDateEU(markerIncome.startIso)} → ${formatDateEU(markerIncome.endIso)}). Las opciones abiertas quedan excluidas.
+              </p>
+            </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
-          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="flex items-center justify-between gap-2 text-xs" style="color:var(--ag-text-secondary)">
-              <span>Total Rentas NETAS (${ui.incomeRange})</span>
-              <span class="ag-badge ag-badge-pos">Contabilizado</span>
-            </div>
-            <div class="text-lg font-bold tabular-nums mt-1" style="color:var(--ag-positive)">
-              ${formatCurrencyEU(markerIncome.totalNetDisplay, cur)}
-            </div>
-            <div class="text-xs mt-0.5" style="color:var(--ag-text-muted)">
-              ${markerIncome.optionsCount} opc. cerr./exp. + ${markerIncome.dividendsCount} div.
+            <div class="flex flex-wrap items-center gap-2">
+              <select class="ag-select text-xs" data-action="change-irpf-mode" title="Método de cálculo de IRPF sobre primas de opciones">
+                <option value="PROGRESSIVE" ${data.meta.irpfMode !== 'FLAT_21' ? 'selected' : ''}>IRPF: Tramos ahorro (19–30%)</option>
+                <option value="FLAT_21" ${data.meta.irpfMode === 'FLAT_21' ? 'selected' : ''}>IRPF: Tipo fijo (21%)</option>
+              </select>
+              <select id="income-ref-year-select" class="ag-select text-xs" title="Periodo o año de referencia para el marcador de rentas">
+                <option value="YTD" ${incomeRef === 'YTD' || incomeRef === '2026' ? 'selected' : ''}>Ref: YTD (${activeCalYear})</option>
+                ${availableYears.map((yr) => `<option value="${yr}" ${incomeRef === yr ? 'selected' : ''}>Año ${yr}</option>`).join('')}
+              </select>
+              <div class="ag-seg-group" role="group" aria-label="Filtro temporal rentas">
+                ${incomeRanges
+                  .map(
+                    (r) => `
+                  <button type="button" class="ag-seg-btn ${ui.incomeRange === r.id ? 'active' : ''}" data-action="set-income-range" data-range="${r.id}">
+                    ${r.label}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
             </div>
           </div>
 
-          <div class="p-3 rounded-lg cursor-help" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)" data-tooltip-html="${markerOptTip}">
-            <div class="flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
-              <span><span style="color:#2b8ff3">●</span> Opciones Cerr./Expiradas</span>
-              <span class="ag-badge ag-badge-info">Contabilizadas</span>
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
+            <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div class="flex items-center justify-between gap-2 text-xs" style="color:var(--ag-text-secondary)">
+                <span>Total Rentas NETAS (${ui.incomeRange})</span>
+                <span class="ag-badge ag-badge-pos">Contabilizado</span>
+              </div>
+              <div class="text-lg font-bold tabular-nums mt-1" style="color:var(--ag-positive)">
+                ${formatCurrencyEU(markerIncome.totalNetDisplay, cur)}
+              </div>
+              <div class="text-xs mt-0.5" style="color:var(--ag-text-muted)">
+                ${markerIncome.optionsCount} opc. cerr./exp. + ${markerIncome.dividendsCount} div.
+              </div>
             </div>
-            <div class="text-lg font-bold tabular-nums mt-1">
-              ${formatCurrencyEU(markerIncome.optionsNetDisplay, cur)}
+
+            <div class="p-3 rounded-lg cursor-help" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)" data-tooltip-html="${markerOptTip}">
+              <div class="flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
+                <span><span style="color:#2b8ff3">●</span> Opciones Cerr./Expiradas</span>
+                <span class="ag-badge ag-badge-info">Contabilizadas</span>
+              </div>
+              <div class="text-lg font-bold tabular-nums mt-1">
+                ${formatCurrencyEU(markerIncome.optionsNetDisplay, cur)}
+              </div>
+              <div class="text-xs mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+                Bruto: ${formatCurrencyEU(markerIncome.optionsGrossDisplay, cur)} · IRPF -${formatPctEU(markerIncome.effectiveIrpfRate, 1, true)} ⓘ
+              </div>
             </div>
-            <div class="text-xs mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              Bruto: ${formatCurrencyEU(markerIncome.optionsGrossDisplay, cur)} · IRPF -${formatPctEU(markerIncome.effectiveIrpfRate, 1, true)} ⓘ
+
+            <div class="p-3 rounded-lg cursor-help" style="background:var(--ag-surface-2);border:1px dashed var(--ag-border-strong);opacity:0.86" data-tooltip-html="${markerOpenOptTip}">
+              <div class="flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
+                <span>Opciones Abiertas</span>
+                <span class="ag-badge ag-badge-amber">No contabilizadas</span>
+              </div>
+              <div class="text-lg font-bold tabular-nums mt-1" style="color:var(--ag-text-secondary)">
+                ${formatCurrencyEU(markerIncome.optionsOpenGrossDisplay, cur)}
+              </div>
+              <div class="text-xs mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+                ${markerIncome.optionsOpenCount} oper. abiertas (excluidas del total) ⓘ
+              </div>
+            </div>
+
+            <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div class="flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
+                <span><span style="color:#22c58b">●</span> Dividendos Netos</span>
+                <span class="ag-badge ag-badge-pos">In Port. = Yes</span>
+              </div>
+              <div class="text-lg font-bold tabular-nums mt-1">
+                ${formatCurrencyEU(markerIncome.dividendsNetDisplay, cur)}
+              </div>
+              <div class="text-xs mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
+                Cobrado: ${formatCurrencyEU(markerIncome.dividendsPaidNetDisplay, cur)}
+              </div>
             </div>
           </div>
 
-          <div class="p-3 rounded-lg cursor-help" style="background:var(--ag-surface-2);border:1px dashed var(--ag-border-strong);opacity:0.86" data-tooltip-html="${markerOpenOptTip}">
-            <div class="flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
-              <span>Opciones Abiertas</span>
-              <span class="ag-badge ag-badge-amber">No contabilizadas</span>
-            </div>
-            <div class="text-lg font-bold tabular-nums mt-1" style="color:var(--ag-text-secondary)">
-              ${formatCurrencyEU(markerIncome.optionsOpenGrossDisplay, cur)}
-            </div>
-            <div class="text-xs mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              ${markerIncome.optionsOpenCount} oper. abiertas (excluidas del total) ⓘ
-            </div>
-          </div>
-
-          <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
-            <div class="flex items-center justify-between text-xs" style="color:var(--ag-text-secondary)">
-              <span><span style="color:#22c58b">●</span> Dividendos Netos</span>
-              <span class="ag-badge ag-badge-pos">In Port. = Yes</span>
-            </div>
-            <div class="text-lg font-bold tabular-nums mt-1">
-              ${formatCurrencyEU(markerIncome.dividendsNetDisplay, cur)}
-            </div>
-            <div class="text-xs mt-0.5 tabular-nums" style="color:var(--ag-text-muted)">
-              Cobrado: ${formatCurrencyEU(markerIncome.dividendsPaidNetDisplay, cur)}
-            </div>
-          </div>
-        </div>
-
-        <div id="dashboard-income-chart" class="w-full"></div>
+          <div id="dashboard-income-chart" class="w-full"></div>
+        `
+        }
       </div>
     </div>
   `;
 }
 
 export function mountDashboardCharts(rootShell, data, ui) {
-  const normSeries = filterAndNormalizeSeries(data.performanceSeries, ui.benchRange, data.meta.benchmarkHorizon);
-  const seriesConfigs = [
-    { key: 'portfolio', label: 'Mi Cartera', color: SERIES_PALETTE.portfolio, active: ui.activeIndicators.portfolio, primary: true },
-    { key: 'sp500', label: 'S&P 500', color: SERIES_PALETTE.sp500, active: ui.activeIndicators.sp500 },
-    { key: 'msciWorld', label: 'MSCI World', color: SERIES_PALETTE.msciWorld, active: ui.activeIndicators.msciWorld },
-    { key: 'nasdaq100', label: 'Nasdaq 100', color: SERIES_PALETTE.nasdaq100, active: ui.activeIndicators.nasdaq100 }
-  ];
-  mountNormalizedChart(
-    rootShell.querySelector('#dashboard-normalized-chart'),
-    normSeries.points,
-    seriesConfigs,
-    rootShell
-  );
+  const collapsed = ui.dashCollapsed || { dist: false, norm: false, wealth: false, income: false };
 
-  const incomeRef = data.meta.incomeRefYear || 'YTD';
-  const markerIncome = computeNetIncomeMetrics(data, ui.incomeRange, incomeRef);
-  mountMonthlyIncomeChart(
-    rootShell.querySelector('#dashboard-income-chart'),
-    markerIncome.monthlyBreakdown,
-    data.meta.displayCurrency,
-    rootShell
-  );
+  if (!collapsed.norm) {
+    const normSeries = filterAndNormalizeSeries(data.performanceSeries, ui.benchRange, data.meta.benchmarkHorizon);
+    const seriesConfigs = [
+      { key: 'portfolio', label: 'Mi Cartera', color: SERIES_PALETTE.portfolio, active: ui.activeIndicators.portfolio, primary: true },
+      { key: 'sp500', label: 'S&P 500', color: SERIES_PALETTE.sp500, active: ui.activeIndicators.sp500 },
+      { key: 'msciWorld', label: 'MSCI World', color: SERIES_PALETTE.msciWorld, active: ui.activeIndicators.msciWorld },
+      { key: 'nasdaq100', label: 'Nasdaq 100', color: SERIES_PALETTE.nasdaq100, active: ui.activeIndicators.nasdaq100 }
+    ];
+    mountNormalizedChart(
+      rootShell.querySelector('#dashboard-normalized-chart'),
+      normSeries.points,
+      seriesConfigs,
+      rootShell
+    );
+  }
+
+  if (!collapsed.wealth) {
+    const wealthSeries = computePortfolioWealthEvolutionSeries(data, ui.wealthRange || 'ALL');
+    mountWealthEvolutionChart(
+      rootShell.querySelector('#dashboard-wealth-chart'),
+      wealthSeries,
+      rootShell
+    );
+  }
+
+  if (!collapsed.income) {
+    const incomeRef = data.meta.incomeRefYear || 'YTD';
+    const markerIncome = computeNetIncomeMetrics(data, ui.incomeRange, incomeRef);
+    mountMonthlyIncomeChart(
+      rootShell.querySelector('#dashboard-income-chart'),
+      markerIncome.monthlyBreakdown,
+      data.meta.displayCurrency,
+      rootShell
+    );
+  }
 }

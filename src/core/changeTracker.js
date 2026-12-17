@@ -7,9 +7,17 @@ export const MAX_CHANGE_LOG_ENTRIES = 500;
  */
 export const APP_RELEASE_HISTORY = [
   {
+    version: '2026.12.17.1',
+    dateCet: '17/12/2026 13:15 CET',
+    commit: 'pendiente',
+    area: 'Resumen Global · Evolución Montante Total y Bloques Contraíbles',
+    summary: 'Botones contraer/expandir en Resumen Global y nueva gráfica de Evolución de la Cartera (Montante Total sin ponderar)',
+    details: 'Añadido botón contraer/expandir en Distribución Patrimonial Unificada, Evolución Patrimonial Normalizada, Marcador de Rentas Netas Generadas y Evolución de la Cartera. Incorporado nuevo gráfico de montante total sin ponderar desde el 01/01/2027 con marcadores de saltos significativos, importe, % de variación y comentarios de entradas de efectivo desde Liquidez o registro directo.'
+  },
+  {
     version: '2026.12.16.4',
     dateCet: '16/12/2026 11:30 CET',
-    commit: 'pendiente',
+    commit: '2f30df1',
     area: 'Dividendos · Bloques contraíbles',
     summary: 'Botón contraer/expandir en los bloques de Dividendos y título en "Listado Completo de Dividendos"',
     details: 'Añadido botón superior derecho "▴ Contraer / ▾ Expandir" en Dividendos Netos por Empresa en Cartera y Listado Completo de Dividendos, dejando visible únicamente el título del bloque al contraerlo.'

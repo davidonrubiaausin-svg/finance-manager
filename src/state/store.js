@@ -2,6 +2,7 @@
 import { INITIAL_SEED_DATA } from '../data/seedData.js';
 import { applyLocalOfficialQuotesToEquities } from '../core/marketQuotes.js';
 import { appendChangeLogEntry, ensureRetroactiveChangeLog } from '../core/changeTracker.js';
+import { syncTodayWealthSnapshot } from '../core/quant.js';
 
 const STORAGE_KEY = 'finance_manager_store_v4';
 const MAX_EQUITY_UNDO_STEPS = 5;
@@ -98,6 +99,8 @@ function buildInitialData() {
   base.options.mobileView = false;
   base.dividends.visibleColumns = [...DEFAULT_DIVIDENDS_VISIBLE_COLS];
   base.dividends.mobileView = false;
+  base.wealthHistory = [];
+  base.wealthEvents = [];
   base.changeLog = [];
   applyLocalOfficialQuotesToEquities(base);
   return base;
@@ -143,10 +146,15 @@ function loadPersistedData() {
         ...(parsed.dividends || {}),
         visibleColumns: parsed.dividends?.visibleColumns?.length ? parsed.dividends.visibleColumns : fresh.dividends.visibleColumns
       },
+      wealthHistory: Array.isArray(parsed.wealthHistory) ? [...parsed.wealthHistory] : [],
+      wealthEvents: Array.isArray(parsed.wealthEvents) ? [...parsed.wealthEvents] : [],
       changeLog: Array.isArray(parsed.changeLog) ? [...parsed.changeLog] : []
     };
     ensureRetroactiveChangeLog(merged);
     applyLocalOfficialQuotesToEquities(merged);
+    if (merged.meta?.hasUserChanges || merged.wealthHistory.length > 0) {
+      syncTodayWealthSnapshot(merged);
+    }
     return merged;
   } catch {
     return buildInitialData();
@@ -158,6 +166,7 @@ export function createStore() {
   let ui = {
     activeTab: 'dashboard',
     benchRange: 'YTD',
+    wealthRange: 'ALL',
     activeIndicators: {
       portfolio: true,
       sp500: true,
@@ -170,6 +179,12 @@ export function createStore() {
       assetClass: ['Acciones', 'Bitcoin', 'Liquidez'],
       currency: ['EUR', 'USD'],
       position: null // null = todas seleccionadas
+    },
+    dashCollapsed: {
+      dist: false,
+      norm: false,
+      wealth: false,
+      income: false
     },
     eqRange: 'YTD',
     eqIndicators: {
@@ -280,6 +295,9 @@ export function createStore() {
           });
         }
       }
+      if (!options.skipWealthSnapshot && (isUserMutation || data.meta?.hasUserChanges || data.wealthHistory?.length > 0)) {
+        syncTodayWealthSnapshot(data);
+      }
       if (shouldPersist) persist();
       notify();
       if (isUserMutation) notifyUserChange();
@@ -291,6 +309,7 @@ export function createStore() {
       data.equitiesConfig.undoHistory = hist.slice(-MAX_EQUITY_UNDO_STEPS);
       mutator(data);
       stampUserChange();
+      syncTodayWealthSnapshot(data);
       appendChangeLogEntry(data, {
         category: 'Acciones',
         action: label,
@@ -308,6 +327,7 @@ export function createStore() {
       data.equitiesConfig.undoHistory = hist;
       data.equities = deepClone(entry.snapshot);
       stampUserChange();
+      syncTodayWealthSnapshot(data);
       appendChangeLogEntry(data, {
         category: 'Acciones',
         action: `Deshacer: ${entry.label}`,
@@ -331,6 +351,7 @@ export function createStore() {
       data.liquidityConfig = { undoHistory: hist.slice(-MAX_LIQUIDITY_UNDO_STEPS) };
       mutator(data);
       stampUserChange();
+      syncTodayWealthSnapshot(data);
       appendChangeLogEntry(data, {
         category: 'Liquidez',
         action: label,
@@ -348,6 +369,7 @@ export function createStore() {
       data.liquidityConfig = { undoHistory: hist };
       data.liquidity = deepClone(entry.snapshot);
       stampUserChange();
+      syncTodayWealthSnapshot(data);
       appendChangeLogEntry(data, {
         category: 'Liquidez',
         action: `Deshacer: ${entry.label}`,
@@ -394,6 +416,8 @@ export function createStore() {
         liquidityConfig: {
           undoHistory: []
         },
+        wealthHistory: Array.isArray(jsonObj.wealthHistory) ? [...jsonObj.wealthHistory] : [],
+        wealthEvents: Array.isArray(jsonObj.wealthEvents) ? [...jsonObj.wealthEvents] : [],
         changeLog: Array.isArray(jsonObj.changeLog) ? [...jsonObj.changeLog] : []
       };
       if (options.fromDrive) {
@@ -411,6 +435,7 @@ export function createStore() {
         });
       }
       applyLocalOfficialQuotesToEquities(data);
+      syncTodayWealthSnapshot(data);
       persist();
       if (!options.silentToast) {
         ui.toast = {

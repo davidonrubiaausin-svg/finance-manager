@@ -375,7 +375,7 @@ export function computeGlobalPortfolio(state) {
   };
 }
 
-function getCurrentSpainDateIso() {
+export function getCurrentSpainDateIso() {
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Europe/Madrid',
@@ -1442,3 +1442,374 @@ export function computeOptionsRiskExposureSeries(
     }
   };
 }
+
+/**
+ * Registra o actualiza la instantánea diaria del Patrimonio Neto Total real (EUR, sin ponderar)
+ * únicamente a partir del 01/01/2027. Antes de esa fecha no escribe puntos de serie.
+ */
+export function syncTodayWealthSnapshot(data, refDateIso = null) {
+  if (!data) return null;
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const gp = computeGlobalPortfolio(data);
+  const roundedTotal = Math.round((Number(gp.netWorthEur) || 0) * 100) / 100;
+
+  if (todayIso < BENCHMARK_START_FLOOR) {
+    if (data.meta) {
+      data.meta.pre2027RefWorth = { date: todayIso, totalEur: roundedTotal };
+    }
+    return null;
+  }
+
+  if (!Array.isArray(data.wealthHistory)) data.wealthHistory = [];
+
+  if (data.wealthHistory.length === 0 && todayIso > BENCHMARK_START_FLOOR) {
+    const baseTotal = Number(data.meta?.pre2027RefWorth?.totalEur);
+    data.wealthHistory.push({
+      date: BENCHMARK_START_FLOOR,
+      totalEur: Number.isFinite(baseTotal) && baseTotal > 0 ? baseTotal : roundedTotal
+    });
+  }
+
+  const snap = {
+    date: todayIso,
+    totalEur: roundedTotal,
+    equitiesEur: Math.round((Number(gp.equities?.totalMarketEur) || 0) * 100) / 100,
+    bitcoinEur: Math.round((Number(gp.bitcoin?.currentValueEur) || 0) * 100) / 100,
+    liquidityEur: Math.round((Number(gp.liquidity?.totalEur) || 0) * 100) / 100
+  };
+
+  const idx = data.wealthHistory.findIndex((p) => p && p.date === todayIso);
+  if (idx >= 0) {
+    data.wealthHistory[idx] = { ...data.wealthHistory[idx], ...snap };
+  } else {
+    data.wealthHistory.push(snap);
+    data.wealthHistory.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  }
+  return snap;
+}
+
+/**
+ * Registra un evento patrimonial (entrada/salida de efectivo o hito con comentario)
+ * para mostrarlo al pasar el cursor en la gráfica de Evolución de la Cartera (Montante Total).
+ */
+export function recordWealthEvent(
+  data,
+  { date = null, deltaEur = 0, totalAfterEur = null, type = 'MANUAL', source = 'Usuario', comment = '' } = {},
+  refDateIso = null
+) {
+  if (!data) return null;
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const evDate = date && /^\d{4}-\d{2}-\d{2}$/.test(String(date)) ? String(date) : todayIso;
+  const cleanComment = String(comment || '').trim();
+  const cleanDelta = Number(deltaEur) || 0;
+  const cleanTotalAfter =
+    totalAfterEur !== null && totalAfterEur !== undefined && Number.isFinite(Number(totalAfterEur))
+      ? Math.max(0, Math.round(Number(totalAfterEur) * 100) / 100)
+      : null;
+
+  if (!Array.isArray(data.wealthEvents)) data.wealthEvents = [];
+  const ev = {
+    id: `wev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    date: evDate,
+    deltaEur: Math.round(cleanDelta * 100) / 100,
+    totalAfterEur: cleanTotalAfter,
+    type: String(type || 'MANUAL'),
+    source: String(source || 'Usuario'),
+    comment: cleanComment
+  };
+  data.wealthEvents.push(ev);
+  data.wealthEvents.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+  if (evDate >= BENCHMARK_START_FLOOR) {
+    if ((ev.type === 'CASH_IN' || ev.type === 'CASH_OUT') && Math.abs(cleanDelta) > 0.01) {
+      if (!Array.isArray(data.cashFlows2027)) data.cashFlows2027 = [];
+      data.cashFlows2027.push({
+        date: evDate,
+        amountEur: ev.deltaEur,
+        note: cleanComment || ev.source,
+        sourceEventId: ev.id
+      });
+      data.cashFlows2027.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    }
+
+    if (!Array.isArray(data.wealthHistory)) data.wealthHistory = [];
+    if (cleanTotalAfter !== null) {
+      const idx = data.wealthHistory.findIndex((p) => p && p.date === evDate);
+      if (idx >= 0) {
+        data.wealthHistory[idx] = { ...data.wealthHistory[idx], totalEur: cleanTotalAfter };
+      } else {
+        data.wealthHistory.push({ date: evDate, totalEur: cleanTotalAfter });
+        data.wealthHistory.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+      }
+    } else if (evDate === todayIso) {
+      syncTodayWealthSnapshot(data, todayIso);
+    }
+  }
+
+  return ev;
+}
+
+/**
+ * Calcula la serie de Evolución de la Cartera por Montante Total (EUR / USD, SIN ponderar)
+ * empezando el 01/01/2027. Detecta saltos significativos en la variación (cantidad y %)
+ * y adjunta comentarios de entradas/salidas de efectivo o hitos registrados.
+ */
+export function computePortfolioWealthEvolutionSeries(data = {}, range = 'ALL', refDateIso = null) {
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const displayCurrency = data.meta?.displayCurrency || 'EUR';
+  const usdToEur = Number(data.meta?.usdToEur) || 0.92421;
+
+  if (todayIso < BENCHMARK_START_FLOOR) {
+    return {
+      points: [],
+      pre2027: true,
+      startDate: BENCHMARK_START_FLOOR,
+      endDate: todayIso,
+      displayCurrency,
+      significantCount: 0,
+      commentedCount: 0,
+      firstTotalDisplay: 0,
+      lastTotalDisplay: 0,
+      totalDeltaDisplay: 0,
+      totalDeltaPct: 0
+    };
+  }
+
+  const gp = computeGlobalPortfolio(data);
+  const liveNetWorthEur = Math.max(0, Number(gp.netWorthEur) || 0);
+
+  const userEvents = (Array.isArray(data.wealthEvents) ? data.wealthEvents : [])
+    .filter((ev) => ev && ev.date && ev.date >= BENCHMARK_START_FLOOR && ev.date <= todayIso)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const realHistory = (Array.isArray(data.wealthHistory) ? data.wealthHistory : [])
+    .filter((p) => p && p.date && p.date >= BENCHMARK_START_FLOOR && p.date <= todayIso && Number.isFinite(Number(p.totalEur)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const useRealSource = realHistory.length > 0 || Boolean(data.meta?.hasUserChanges);
+  let rawTimeline = [];
+
+  if (useRealSource) {
+    const map = new Map();
+    realHistory.forEach((p) => {
+      map.set(p.date, {
+        date: p.date,
+        totalEur: Math.max(0, Number(p.totalEur) || 0),
+        events: []
+      });
+    });
+
+    // Asegurar punto actual en vivo para hoy
+    const prevToday = map.get(todayIso);
+    map.set(todayIso, {
+      date: todayIso,
+      totalEur: liveNetWorthEur,
+      events: prevToday ? prevToday.events : []
+    });
+
+    userEvents.forEach((ev) => {
+      if (map.has(ev.date)) {
+        map.get(ev.date).events.push(ev);
+      } else {
+        const sortedSoFar = Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
+        const prior = [...sortedSoFar].reverse().find((p) => p.date < ev.date);
+        const estTotal =
+          ev.totalAfterEur !== null && ev.totalAfterEur !== undefined && Number.isFinite(Number(ev.totalAfterEur))
+            ? Number(ev.totalAfterEur)
+            : prior
+            ? Math.max(0, prior.totalEur + (Number(ev.deltaEur) || 0))
+            : liveNetWorthEur;
+        map.set(ev.date, {
+          date: ev.date,
+          totalEur: estTotal,
+          events: [ev]
+        });
+      }
+    });
+
+    rawTimeline = Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
+  } else {
+    // Modo demostración puro (>= 2027 sin cambios reales todavía): reconstruye montante total sin ponderar desde performanceSeries + cashFlows2027
+    const perfValid = (Array.isArray(data.performanceSeries) ? data.performanceSeries : [])
+      .filter((p) => p && p.date && p.date >= BENCHMARK_START_FLOOR && p.date <= todayIso)
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const demoFlows = (Array.isArray(data.cashFlows2027) ? data.cashFlows2027 : [])
+      .filter((cf) => cf && cf.date && cf.date >= BENCHMARK_START_FLOOR && cf.date <= todayIso)
+      .map((cf, i) => ({
+        id: `cf-demo-${i}`,
+        date: cf.date,
+        deltaEur: Number(cf.amountEur) || 0,
+        type: (Number(cf.amountEur) || 0) >= 0 ? 'CASH_IN' : 'CASH_OUT',
+        source: 'Liquidez',
+        comment: String(cf.note || '').trim()
+      }));
+
+    const allEvents = [...demoFlows, ...userEvents].sort((a, b) => a.date.localeCompare(b.date));
+
+    if (!perfValid.length) {
+      rawTimeline = [{ date: todayIso, totalEur: liveNetWorthEur, events: allEvents }];
+    } else {
+      const interpTwr = (targetDate) => {
+        if (targetDate <= perfValid[0].date) return Number(perfValid[0].portfolio) || 100;
+        const lastP = perfValid[perfValid.length - 1];
+        if (targetDate >= lastP.date) return Number(lastP.portfolio) || 100;
+        for (let i = 1; i < perfValid.length; i++) {
+          const p0 = perfValid[i - 1];
+          const p1 = perfValid[i];
+          if (targetDate === p1.date) return Number(p1.portfolio) || 100;
+          if (targetDate > p0.date && targetDate < p1.date) {
+            const t0 = isoDateToUtcDayNum(p0.date);
+            const t1 = isoDateToUtcDayNum(p1.date);
+            const tx = isoDateToUtcDayNum(targetDate);
+            const alpha = t1 > t0 ? (tx - t0) / (t1 - t0) : 0;
+            const v0 = Number(p0.portfolio) || 100;
+            const v1 = Number(p1.portfolio) || 100;
+            return v0 + (v1 - v0) * alpha;
+          }
+        }
+        return 100;
+      };
+
+      const allDatesSet = new Set([
+        ...perfValid.map((p) => p.date),
+        ...allEvents.map((e) => e.date),
+        todayIso
+      ]);
+      const allDates = Array.from(allDatesSet).filter((d) => d >= BENCHMARK_START_FLOOR && d <= todayIso).sort();
+      const eventsByDate = new Map();
+      allEvents.forEach((ev) => {
+        if (!eventsByDate.has(ev.date)) eventsByDate.set(ev.date, []);
+        eventsByDate.get(ev.date).push(ev);
+      });
+
+      const baseTwr = Number(interpTwr(allDates[0])) || 100;
+      const endTwr = Number(interpTwr(allDates[allDates.length - 1])) || 100;
+      let compoundedFlowsAtEnd = 0;
+      allEvents.forEach((ev) => {
+        const fTwr = Number(interpTwr(ev.date)) || 100;
+        compoundedFlowsAtEnd += (Number(ev.deltaEur) || 0) * (endTwr / Math.max(0.01, fTwr));
+      });
+      const initialW = Math.max(10000, (liveNetWorthEur - compoundedFlowsAtEnd) / Math.max(0.2, endTwr / baseTwr));
+
+      let runningW = initialW;
+      let prevTwr = baseTwr;
+      rawTimeline = allDates.map((d, idx) => {
+        const curTwr = Number(interpTwr(d)) || prevTwr;
+        if (idx > 0) {
+          runningW = runningW * (curTwr / Math.max(0.01, prevTwr));
+        }
+        const dayEvs = eventsByDate.get(d) || [];
+        dayEvs.forEach((ev) => {
+          runningW += Number(ev.deltaEur) || 0;
+        });
+        prevTwr = curTwr;
+        return {
+          date: d,
+          totalEur: Math.max(0, Math.round(runningW * 100) / 100),
+          events: dayEvs
+        };
+      });
+      if (rawTimeline.length) {
+        rawTimeline[rawTimeline.length - 1].totalEur = Math.round(liveNetWorthEur * 100) / 100;
+      }
+    }
+  }
+
+  // Aplicar filtro de rango temporal acotado a >= 01/01/2027
+  let sliced = rawTimeline;
+  if (rawTimeline.length > 1 && range !== 'ALL') {
+    const endIso = rawTimeline[rawTimeline.length - 1].date;
+    const [ey, em, ed] = endIso.split('-').map(Number);
+    const endObj = new Date(Date.UTC(ey, em - 1, ed));
+    let cutoffIso = BENCHMARK_START_FLOOR;
+    if (range === '1M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 1);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '3M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 3);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === 'YTD') {
+      cutoffIso = `${ey}-01-01`;
+    } else if (range === '1A') {
+      const d = new Date(endObj);
+      d.setUTCFullYear(d.getUTCFullYear() - 1);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '3A') {
+      const d = new Date(endObj);
+      d.setUTCFullYear(d.getUTCFullYear() - 3);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '5A') {
+      const d = new Date(endObj);
+      d.setUTCFullYear(d.getUTCFullYear() - 5);
+      cutoffIso = d.toISOString().slice(0, 10);
+    }
+    if (cutoffIso < BENCHMARK_START_FLOOR) cutoffIso = BENCHMARK_START_FLOOR;
+    const filtered = rawTimeline.filter((p) => p.date >= cutoffIso);
+    if (filtered.length >= 1) sliced = filtered;
+  }
+
+  const firstEur = sliced[0]?.totalEur || 0;
+  const firstDisplay = convertCurrency(firstEur, 'EUR', displayCurrency, usdToEur);
+  let significantCount = 0;
+  let commentedCount = 0;
+
+  const points = sliced.map((pt, idx) => {
+    const prev = idx > 0 ? sliced[idx - 1] : null;
+    const totalEur = Number(pt.totalEur) || 0;
+    const totalDisplay = convertCurrency(totalEur, 'EUR', displayCurrency, usdToEur);
+    const deltaEur = prev ? totalEur - prev.totalEur : 0;
+    const prevDisplay = prev ? convertCurrency(prev.totalEur, 'EUR', displayCurrency, usdToEur) : totalDisplay;
+    const deltaDisplay = prev ? totalDisplay - prevDisplay : 0;
+    const deltaPct = prev && prev.totalEur > 0 ? (deltaEur / prev.totalEur) * 100 : 0;
+    const cumDeltaEur = totalEur - firstEur;
+    const cumDeltaDisplay = totalDisplay - firstDisplay;
+    const cumDeltaPct = firstEur > 0 ? (cumDeltaEur / firstEur) * 100 : 0;
+
+    const events = (pt.events || []).map((ev) => ({
+      ...ev,
+      deltaDisplay: convertCurrency(Number(ev.deltaEur) || 0, 'EUR', displayCurrency, usdToEur)
+    }));
+    const hasEvents = events.length > 0;
+    const hasComment = events.some((ev) => Boolean(String(ev.comment || '').trim()));
+    const isLargeJump = idx > 0 && (Math.abs(deltaPct) >= 2.0 || Math.abs(deltaEur) >= 3000);
+    const isSignificantJump = Boolean(isLargeJump || hasEvents);
+
+    if (isSignificantJump) significantCount += 1;
+    if (hasComment) commentedCount += 1;
+
+    return {
+      date: pt.date,
+      totalEur,
+      totalDisplay,
+      deltaEur,
+      deltaDisplay,
+      deltaPct,
+      cumDeltaEur,
+      cumDeltaDisplay,
+      cumDeltaPct,
+      events,
+      hasEvents,
+      hasComment,
+      isSignificantJump
+    };
+  });
+
+  const lastPt = points[points.length - 1] || {};
+  return {
+    points,
+    pre2027: false,
+    startDate: points[0]?.date || BENCHMARK_START_FLOOR,
+    endDate: lastPt.date || todayIso,
+    displayCurrency,
+    significantCount,
+    commentedCount,
+    firstTotalDisplay: firstDisplay,
+    lastTotalDisplay: lastPt.totalDisplay || 0,
+    totalDeltaDisplay: lastPt.cumDeltaDisplay || 0,
+    totalDeltaPct: lastPt.cumDeltaPct || 0
+  };
+}
+
