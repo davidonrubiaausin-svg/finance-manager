@@ -61,8 +61,8 @@ export const DEFAULT_OPTIONS_VISIBLE_COLS = [
   'B', 'C', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'Q', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AB', 'AC', 'AD', 'AE'
 ];
 
-// 7 columnas más relevantes para el filtro "Visualización móvil" en Opciones
-export const MOBILE_OPTIONS_COLS = ['C', 'E', 'H', 'K', 'O', 'Y', 'Z'];
+// 10 columnas más relevantes para el filtro "Visualización móvil" en Opciones
+export const MOBILE_OPTIONS_COLS = ['C', 'E', 'H', 'I', 'K', 'L', 'O', 'Q', 'Y', 'Z'];
 
 // Columnas visibles por defecto en Dividendos (todas las 25 están disponibles en el desplegable)
 export const DEFAULT_DIVIDENDS_VISIBLE_COLS = [

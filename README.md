@@ -15,7 +15,7 @@ Aplicación web personal de gestión patrimonial y análisis cuantitativo para *
 - **Acciones:** Cierre oficial automático del día anterior (no editable), ordenación ascendente/descendente por clic, historial **↶ Deshacer** (5 pasos) y confirmación antes de eliminar.
 - **Bitcoin:** Cotización oficial automática de la última hora (`1h`), coste medio ponderado cronológico y tabla ordenable.
 - **Liquidez:** Cuentas manuales por bróker y divisa, ordenación por columnas, **↶ Deshacer** (5 pasos) y confirmación al eliminar.
-- **Opciones (`Tracker Options`):** Carga exclusiva por plantilla Excel `.xlsx`, cálculo progresivo de IRPF por tramos o fijo 21 %, ranking numerado por subyacente, columnas ordenables, escala de colores para *Days to Maturity* (`D` mayúscula) y filtro **Visualización móvil** (7 columnas clave).
+- **Opciones (`Tracker Options`):** Carga exclusiva por plantilla Excel `.xlsx`, cálculo progresivo de IRPF por tramos o fijo 21 %, ranking numerado por subyacente, columnas ordenables, escala de colores para *Days to Maturity* (`D` mayúscula) y filtro **Visualización móvil** (10 columnas clave).
 - **Dividendos:** Carga exclusiva por Excel `.xlsx` contabilizando únicamente `In Portfolio = Yes`, ranking numerado por empresa, ordenación por columnas y filtro **Visualización móvil** (5 columnas clave).
 - **FX BCE (12:00 CET):** Tipo de cambio oficial diario automático no editable y selector global `EUR` / `USD`.
 

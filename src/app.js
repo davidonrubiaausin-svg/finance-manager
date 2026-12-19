@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.19.2';
+const APP_BUILD_VERSION = '2026.12.19.3';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
