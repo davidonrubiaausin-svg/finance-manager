@@ -714,8 +714,8 @@ export function renderOptionsView(data, ui) {
             </div>
 
             <div class="flex flex-wrap items-center gap-3">
-              <!-- Tick de Visualización Móvil (filtra las 5 columnas más relevantes) -->
-              <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 5 columnas más relevantes para lectura móvil">
+              <!-- Tick de Visualización Móvil (filtra las 7 columnas más relevantes) -->
+              <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 7 columnas más relevantes para lectura móvil">
                 <input type="checkbox" data-action="toggle-options-mobile" ${mobileView ? 'checked' : ''}/>
                 <span>Visualización móvil</span>
               </label>

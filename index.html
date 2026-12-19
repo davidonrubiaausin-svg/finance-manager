@@ -5139,8 +5139,8 @@ const DEFAULT_OPTIONS_VISIBLE_COLS = [
   'B', 'C', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'Q', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AB', 'AC', 'AD', 'AE'
 ];
 
-// 5 columnas más relevantes para el filtro "Visualización móvil" en Opciones
-const MOBILE_OPTIONS_COLS = ['C', 'E', 'K', 'O', 'Y'];
+// 7 columnas más relevantes para el filtro "Visualización móvil" en Opciones
+const MOBILE_OPTIONS_COLS = ['C', 'E', 'H', 'K', 'O', 'Y', 'Z'];
 
 // Columnas visibles por defecto en Dividendos (todas las 25 están disponibles en el desplegable)
 const DEFAULT_DIVIDENDS_VISIBLE_COLS = [
@@ -9997,8 +9997,8 @@ function renderOptionsView(data, ui) {
             </div>
 
             <div class="flex flex-wrap items-center gap-3">
-              <!-- Tick de Visualización Móvil (filtra las 5 columnas más relevantes) -->
-              <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 5 columnas más relevantes para lectura móvil">
+              <!-- Tick de Visualización Móvil (filtra las 7 columnas más relevantes) -->
+              <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-lg" style="background:${mobileView ? 'var(--ag-primary-soft)' : 'var(--ag-surface-2)'};border:1px solid ${mobileView ? 'var(--ag-primary)' : 'var(--ag-border)'}" title="Muestra únicamente las 7 columnas más relevantes para lectura móvil">
                 <input type="checkbox" data-action="toggle-options-mobile" ${mobileView ? 'checked' : ''}/>
                 <span>Visualización móvil</span>
               </label>
@@ -10571,7 +10571,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.17.3';
+const APP_BUILD_VERSION = '2026.12.19.1';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
