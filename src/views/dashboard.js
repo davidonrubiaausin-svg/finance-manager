@@ -31,7 +31,8 @@ function formatNumberEUFromBase(val) {
 function renderPeriodOptionsHtml(selectedVal, availableYears) {
   const opts = [
     { id: 'YTD', label: 'YTD' },
-    ...availableYears.map((yr) => ({ id: yr, label: yr }))
+    ...availableYears.map((yr) => ({ id: yr, label: yr })),
+    { id: 'ALL', label: 'Total' }
   ];
   return opts
     .map((o) => `<option value="${o.id}" ${selectedVal === o.id ? 'selected' : ''}>${o.label}</option>`)
@@ -69,16 +70,17 @@ export function renderDashboardView(data, ui) {
     returnPeriod,
     data.meta.benchmarkHorizon
   );
-  const kpiIncome = computeNetIncomeMetrics(data, incomePeriod);
+  const kpiIncome = computeNetIncomeMetrics(data, incomePeriod, incomePeriod === 'YTD' ? 'YTD' : null);
 
   const ddSeries = filterAndNormalizeByPeriod(data.performanceSeries, ddPeriod, data.meta.benchmarkHorizon);
   const ddPort = computeDrawdownStats(ddSeries.points, 'portfolio');
   const ddSp = computeDrawdownStats(ddSeries.points, 'sp500');
   const ddDiff = ddPort.maxDrawdownPct - ddSp.maxDrawdownPct;
 
-  // Marcador inferior filtrable (YTD/año ref >= 2027 + ventanas 1M..2A)
+  // Marcador inferior filtrable (YTD/año ref >= 2027/Total + ventanas 1M..2A/Total)
   const incomeRef = data.meta.incomeRefYear || 'YTD';
-  const markerIncome = computeNetIncomeMetrics(data, ui.incomeRange, incomeRef);
+  const effectiveIncomeRange = incomeRef === 'ALL' ? 'ALL' : ui.incomeRange;
+  const markerIncome = computeNetIncomeMetrics(data, effectiveIncomeRange, incomeRef);
   const activeCalYear = new Date().getUTCFullYear() >= 2027 ? new Date().getUTCFullYear() : 2026;
 
   // Serie normalizada Base 100 (>= 01/01/2027) para gráfico principal
@@ -175,8 +177,9 @@ export function renderDashboardView(data, ui) {
     </div>
   `);
 
+  const markerRangeLabel = markerIncome.range === 'ALL' ? 'Total' : ui.incomeRange;
   const markerOptTip = escapeAttr(`
-    <div style="font-weight:600;margin-bottom:4px">Opciones Cerradas / Expiradas (${ui.incomeRange} · ${markerIncome.effectivePeriodLabel})</div>
+    <div style="font-weight:600;margin-bottom:4px">Opciones Cerradas / Expiradas (${markerRangeLabel === markerIncome.effectivePeriodLabel ? markerRangeLabel : `${markerRangeLabel} · ${markerIncome.effectivePeriodLabel}`})</div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Operaciones contabilizadas:</span><strong>${markerIncome.optionsCount} cerradas/exp.</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Rendimiento Bruto:</span><strong class="tabular-nums">${formatCurrencyEU(markerIncome.optionsGrossDisplay, cur)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Tipo Medio Efectivo / Marginal:</span><strong class="tabular-nums">${formatPctEU(markerIncome.effectiveIrpfRate, 2, true)} / ${formatPctEU(markerIncome.marginalIrpfRate, 0, true)}</strong></div>
@@ -311,7 +314,7 @@ export function renderDashboardView(data, ui) {
           <span>Spread: <strong class="tabular-nums" style="color:${ddSeries.hasData ? (ddDiff >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)') : 'var(--ag-text-muted)'}">${ddSeries.hasData ? formatPctEU(ddDiff, 2, false, true) : '—'}</strong></span>
         </div>
         <div class="mt-1 text-xs" style="color:var(--ag-text-muted)">
-          ${ddSeries.hasData ? `Valle cartera: ${formatDateEU(ddPort.troughDate)}` : (ddSeries.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie en el año elegido')}
+          ${ddSeries.hasData ? `Valle cartera: ${formatDateEU(ddPort.troughDate)}` : (ddSeries.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie en el periodo elegido')}
         </div>
       </div>
     `);
@@ -342,7 +345,8 @@ export function renderDashboardView(data, ui) {
     { id: '3M', label: '3M' },
     { id: '6M', label: '6M' },
     { id: '1A', label: '1A' },
-    { id: '2A', label: '2A' }
+    { id: '2A', label: '2A' },
+    { id: 'ALL', label: 'Total' }
   ];
 
   const indicators = [
@@ -356,7 +360,7 @@ export function renderDashboardView(data, ui) {
 
   return `
     <div class="space-y-5">
-      <!-- Barra de control de Tarjetas KPI (activar/desactivar + periodo YTD / año concreto >= 2027) -->
+      <!-- Barra de control de Tarjetas KPI (activar/desactivar + periodo YTD / año concreto >= 2027 / Total) -->
       <div class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl" style="background:var(--ag-surface);border:1px solid var(--ag-border)">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs font-semibold mr-1" style="color:var(--ag-text-secondary)">Tarjetas KPI:</span>
@@ -387,6 +391,7 @@ export function renderDashboardView(data, ui) {
             ${globalPeriodVal === 'CUSTOM' ? `<option value="CUSTOM" selected disabled>Personalizado (por tarjeta)</option>` : ''}
             <option value="YTD" ${globalPeriodVal === 'YTD' ? 'selected' : ''}>YTD (Año en curso)</option>
             ${availableYears.map((yr) => `<option value="${yr}" ${globalPeriodVal === yr ? 'selected' : ''}>Año ${yr}</option>`).join('')}
+            <option value="ALL" ${globalPeriodVal === 'ALL' ? 'selected' : ''}>Total</option>
           </select>
           <button
             type="button"
@@ -637,7 +642,7 @@ export function renderDashboardView(data, ui) {
                 </span>
               </div>
               <p class="text-xs m-0 mt-1" style="color:var(--ag-text-muted)">
-                Contabiliza únicamente primas de opciones <strong>cerradas o expiradas</strong> (${data.meta.irpfMode === 'FLAT_21' ? '21% fijo' : `IRPF tramos · ${formatPctEU(markerIncome.effectiveIrpfRate, 2, true)} ef.`}) + dividendos NETOS con <code>In Portfolio = Yes</code> (${formatDateEU(markerIncome.startIso)} → ${formatDateEU(markerIncome.endIso)}). Las opciones abiertas quedan excluidas.
+                Contabiliza únicamente primas de opciones <strong>cerradas o expiradas</strong> (${data.meta.irpfMode === 'FLAT_21' ? '21% fijo' : `IRPF tramos · ${formatPctEU(markerIncome.effectiveIrpfRate, 2, true)} ef.`}) + dividendos NETOS con <code>In Portfolio = Yes</code> (${markerIncome.range === 'ALL' ? 'Histórico completo' : `${formatDateEU(markerIncome.startIso)} → ${formatDateEU(markerIncome.endIso)}`}). Las opciones abiertas quedan excluidas.
               </p>
             </div>
 
@@ -649,12 +654,13 @@ export function renderDashboardView(data, ui) {
               <select id="income-ref-year-select" class="ag-select text-xs" title="Periodo o año de referencia para el marcador de rentas">
                 <option value="YTD" ${incomeRef === 'YTD' || incomeRef === '2026' ? 'selected' : ''}>Ref: YTD (${activeCalYear})</option>
                 ${availableYears.map((yr) => `<option value="${yr}" ${incomeRef === yr ? 'selected' : ''}>Año ${yr}</option>`).join('')}
+                <option value="ALL" ${incomeRef === 'ALL' ? 'selected' : ''}>Total</option>
               </select>
               <div class="ag-seg-group" role="group" aria-label="Filtro temporal rentas">
                 ${incomeRanges
                   .map(
                     (r) => `
-                  <button type="button" class="ag-seg-btn ${ui.incomeRange === r.id ? 'active' : ''}" data-action="set-income-range" data-range="${r.id}">
+                  <button type="button" class="ag-seg-btn ${effectiveIncomeRange === r.id ? 'active' : ''}" data-action="set-income-range" data-range="${r.id}">
                     ${r.label}
                   </button>
                 `
@@ -667,7 +673,7 @@ export function renderDashboardView(data, ui) {
           <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
             <div class="p-3 rounded-lg" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
               <div class="flex items-center justify-between gap-2 text-xs" style="color:var(--ag-text-secondary)">
-                <span>Total Rentas NETAS (${ui.incomeRange})</span>
+                <span>Total Rentas NETAS (${markerRangeLabel})</span>
                 <span class="ag-badge ag-badge-pos">Contabilizado</span>
               </div>
               <div class="text-lg font-bold tabular-nums mt-1" style="color:var(--ag-positive)">
@@ -756,7 +762,8 @@ export function mountDashboardCharts(rootShell, data, ui) {
 
   if (!collapsed.income) {
     const incomeRef = data.meta.incomeRefYear || 'YTD';
-    const markerIncome = computeNetIncomeMetrics(data, ui.incomeRange, incomeRef);
+    const effectiveIncomeRange = incomeRef === 'ALL' ? 'ALL' : ui.incomeRange;
+    const markerIncome = computeNetIncomeMetrics(data, effectiveIncomeRange, incomeRef);
     mountMonthlyIncomeChart(
       rootShell.querySelector('#dashboard-income-chart'),
       markerIncome.monthlyBreakdown,

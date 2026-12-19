@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.19.1';
+const APP_BUILD_VERSION = '2026.12.19.2';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -1756,7 +1756,13 @@ export function initPatrimonioApp(mountNode) {
     }
 
     if (el.id === 'income-ref-year-select') {
-      store.updateData((d) => { d.meta.incomeRefYear = el.value; });
+      const val = el.value;
+      store.updateData((d) => { d.meta.incomeRefYear = val; });
+      if (val === 'ALL') {
+        store.updateUi((u) => { u.incomeRange = 'ALL'; });
+      } else if (store.getUi().incomeRange === 'ALL') {
+        store.updateUi((u) => { u.incomeRange = 'YTD'; });
+      }
       return;
     }
 

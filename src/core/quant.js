@@ -555,11 +555,12 @@ export function getAvailableKpiYears(state = {}) {
 }
 
 /**
- * Filtra y normaliza Base 100 para un periodo KPI ('YTD' o año concreto >= '2027').
+ * Filtra y re-normaliza a Base 100 una serie temporal para un periodo KPI ('YTD', 'ALL' o año concreto >= '2027').
  * Antes del 01/01/2027 devuelve hasData: false para dejar las tarjetas sin completar hasta el inicio de la medición.
  */
 export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horizonMode = '2027', refDateIso = null) {
   const todayIso = refDateIso || getCurrentSpainDateIso();
+  const isAllPeriod = String(period).toUpperCase() === 'ALL';
   const isExplicitYear = /^\d{4}$/.test(String(period)) && String(period) >= '2027';
 
   if (todayIso < BENCHMARK_START_FLOOR) {
@@ -569,8 +570,8 @@ export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horiz
       pre2027: true,
       startDate: BENCHMARK_START_FLOOR,
       endDate: todayIso,
-      label: isExplicitYear ? String(period) : 'Pendiente 2027',
-      effectiveYear: isExplicitYear ? String(period) : '2027'
+      label: isAllPeriod ? 'Total' : (isExplicitYear ? String(period) : 'Pendiente 2027'),
+      effectiveYear: isAllPeriod ? 'ALL' : (isExplicitYear ? String(period) : '2027')
     };
   }
 
@@ -584,7 +585,12 @@ export function filterAndNormalizeByPeriod(rawSeries = [], period = 'YTD', horiz
   let yEnd = todayIso;
   let label = `YTD (${targetYear})`;
 
-  if (isExplicitYear) {
+  if (isAllPeriod) {
+    targetYear = 'ALL';
+    yStart = BENCHMARK_START_FLOOR;
+    yEnd = todayIso;
+    label = 'Total';
+  } else if (isExplicitYear) {
     targetYear = String(period);
     yStart = `${targetYear}-01-01`;
     yEnd = `${targetYear}-12-31` < todayIso ? `${targetYear}-12-31` : todayIso;
@@ -814,15 +820,20 @@ export function computeNetIncomeMetrics(state, rangeOrYear = 'YTD', anchorOverri
   const realYear = now.getUTCFullYear();
   const todayIso = now.toISOString().slice(0, 10);
 
-  // Resolver si se pidió un año concreto ('2027', '2028'...) directamente
+  // Resolver si se pidió un año concreto ('2027', '2028'...) directamente o Total ('ALL')
   const isConcreteYear = /^\d{4}$/.test(String(rangeOrYear));
-  const range = isConcreteYear ? 'YTD' : rangeOrYear;
+  const rawRange = isConcreteYear ? 'YTD' : String(rangeOrYear || 'YTD');
 
   let refSpec = isConcreteYear ? String(rangeOrYear) : (anchorOverride || state.meta?.incomeRefYear || 'YTD');
+  const isAll = rawRange.toUpperCase() === 'ALL' || String(refSpec).toUpperCase() === 'ALL';
+  const range = isAll ? 'ALL' : rawRange;
   let effectiveAnchor = todayIso;
   let effectivePeriodLabel = '';
 
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(refSpec))) {
+  if (isAll) {
+    effectiveAnchor = todayIso;
+    effectivePeriodLabel = 'Total';
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(String(refSpec))) {
     effectiveAnchor = String(refSpec);
     effectivePeriodLabel = effectiveAnchor.slice(0, 4);
   } else if (/^\d{4}$/.test(String(refSpec)) && String(refSpec) !== '2026') {
