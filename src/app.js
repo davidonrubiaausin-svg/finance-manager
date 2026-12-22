@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.19.3';
+const APP_BUILD_VERSION = '2026.12.22.1';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -1487,6 +1487,28 @@ export function initPatrimonioApp(mountNode) {
       return;
     }
 
+    if (action === 'toggle-cash-include-return') {
+      const id = actionEl.getAttribute('data-id');
+      const acc = store.getData().liquidity.find((a) => a.id === id);
+      if (!acc) return;
+      const nextVal = acc.includeInReturn === false;
+      store.mutateLiquidityWithUndo(
+        `${nextVal ? 'Incluir en' : 'Excluir de'} rentabilidad (${acc.broker})`,
+        (d) => {
+          const item = d.liquidity.find((a) => a.id === id);
+          if (item) item.includeInReturn = nextVal;
+        },
+        `${acc.accountName || 'Cuenta'} → ${nextVal ? 'Capital de Inversión' : 'Liquidez Personal (excl.)'}`
+      );
+      store.updateUi((u) => {
+        u.toast = {
+          type: 'success',
+          message: `${acc.broker} (${acc.accountName}): ${nextVal ? 'incluida en rentabilidad / colateral' : 'excluida de rentabilidad (solo Patrimonio Neto)'}.`
+        };
+      });
+      return;
+    }
+
     if (action === 'undo-liquidity-change') {
       store.undoLastLiquidityChange();
       return;
@@ -1500,9 +1522,13 @@ export function initPatrimonioApp(mountNode) {
           { key: 'currency', label: 'Divisa' },
           { key: 'balance', label: 'Saldo' },
           { key: 'apy', label: 'TAE' },
+          { key: 'includeInReturn', label: 'EnRentabilidad' },
           { key: 'lastUpdated', label: 'Actualizado' }
         ],
-        store.getData().liquidity
+        store.getData().liquidity.map((a) => ({
+          ...a,
+          includeInReturn: a.includeInReturn !== false ? 'Sí' : 'No'
+        }))
       );
       downloadTextFile('liquidez_cuentas.csv', csv, 'text/csv;charset=utf-8');
       return;
@@ -2244,6 +2270,7 @@ export function initPatrimonioApp(mountNode) {
       const apy = Math.max(0, parseNumberFlexible(fd.get('apy')));
       const lastUpdated = String(fd.get('lastUpdated') || getCurrentSpainDateIso());
       const notes = String(fd.get('notes') || '').trim();
+      const includeInReturn = fd.get('includeInReturn') === 'on';
       const movementComment = String(fd.get('movementComment') || '').trim();
       const prevAcc = id ? store.getData().liquidity.find((a) => a.id === id) : null;
       const prevEur = prevAcc
@@ -2261,7 +2288,8 @@ export function initPatrimonioApp(mountNode) {
             balance,
             apy,
             lastUpdated,
-            notes
+            notes,
+            includeInReturn
           };
           if (id) {
             const idx = d.liquidity.findIndex((a) => a.id === id);

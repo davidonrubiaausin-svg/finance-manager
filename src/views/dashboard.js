@@ -63,14 +63,20 @@ export function renderDashboardView(data, ui) {
   const globalPeriodVal = allPeriodsMatch ? returnPeriod : 'CUSTOM';
 
   // Cálculos independientes según el periodo seleccionado para cada tarjeta KPI
+  // Usa Capital de Inversión (Acciones + BTC + liquidez marcada como inversión/colateral), excluyendo colchón personal.
+  const invCapEur = gp.investmentCapitalEur > 0 ? gp.investmentCapitalEur : gp.netWorthEur;
   const perfMetrics = computePeriodPerformanceMetrics(
     data.performanceSeries,
     data.cashFlows2027,
-    gp.netWorthEur,
+    invCapEur,
     returnPeriod,
     data.meta.benchmarkHorizon
   );
   const kpiIncome = computeNetIncomeMetrics(data, incomePeriod, incomePeriod === 'YTD' ? 'YTD' : null);
+  const kpiIncomeYieldPct = invCapEur > 0 ? (kpiIncome.totalNetEur / invCapEur) * 100 : 0;
+  const kpiOptYieldPct = invCapEur > 0 ? (kpiIncome.optionsNetEur / invCapEur) * 100 : 0;
+  const kpiDivYieldPct = invCapEur > 0 ? (kpiIncome.dividendsNetEur / invCapEur) * 100 : 0;
+  const hasExcludedCash = gp.personalCashEur > 0;
 
   const ddSeries = filterAndNormalizeByPeriod(data.performanceSeries, ddPeriod, data.meta.benchmarkHorizon);
   const ddPort = computeDrawdownStats(ddSeries.points, 'portfolio');
@@ -124,6 +130,11 @@ export function renderDashboardView(data, ui) {
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Acciones (${formatPctEU(gp.weights.equitiesPct, 1)}):</span><strong class="tabular-nums">${formatCurrencyEU(gp.equities.totalMarketDisplay, cur)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Bitcoin (${formatPctEU(gp.weights.bitcoinPct, 1)}):</span><strong class="tabular-nums">${formatCurrencyEU(gp.bitcoin.currentValueDisplay, cur)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Liquidez (${formatPctEU(gp.weights.liquidityPct, 1)}):</span><strong class="tabular-nums">${formatCurrencyEU(gp.liquidity.totalDisplay, cur)}</strong></div>
+    ${hasExcludedCash ? `
+    <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border)">
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Capital de Inversión (base rentab.):</span><strong class="tabular-nums">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px;color:var(--ag-amber)"><span>Liquidez personal excl.:</span><strong class="tabular-nums">${formatCurrencyEU(gp.personalCashDisplay, cur)}</strong></div>
+    </div>` : ''}
     <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);color:var(--ag-text-secondary)">
       No suma automáticamente dividendos ni primas de opciones para evitar doble contabilización con Liquidez.
     </div>
@@ -132,14 +143,22 @@ export function renderDashboardView(data, ui) {
   const perfTip = escapeAttr(
     perfMetrics.hasData
       ? `
-    <div style="font-weight:600;margin-bottom:4px">Rentabilidad (${perfMetrics.label})</div>
+    <div style="font-weight:600;margin-bottom:4px">Rentabilidad (${perfMetrics.label}) · Capital de Inversión</div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TWR (Time-Weighted):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.twrPct, 2, false, true)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TIR / MWR (ponderada capital):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.tirPct, 2, false, true)}</strong></div>
+    <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border)">
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Acciones (s/ coste, excl. rentas):</span><strong class="tabular-nums">${formatPctEU(gp.equities.totalUnrealizedPct, 2, false, true)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Bitcoin (s/ coste medio WAC):</span><strong class="tabular-nums">${formatPctEU(gp.bitcoin.unrealizedPct, 2, false, true)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px;color:var(--ag-text-secondary)"><span>Base Capital Inversión:</span><span class="tabular-nums">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</span></div>
+    </div>
     <div style="margin-top:4px;color:var(--ag-text-secondary)">Ventana: ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}</div>
   `
       : `
     <div style="font-weight:600;margin-bottom:4px">Rentabilidad · Pendiente de inicio</div>
-    <div style="color:var(--ag-text-secondary)">${perfMetrics.pre2027 ? 'La medición TWR y TIR comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
+    <div style="display:flex;justify-content:space-between;gap:14px"><span>Acciones (s/ coste, excl. rentas):</span><strong class="tabular-nums">${formatPctEU(gp.equities.totalUnrealizedPct, 2, false, true)}</strong></div>
+    <div style="display:flex;justify-content:space-between;gap:14px"><span>Bitcoin (s/ coste medio WAC):</span><strong class="tabular-nums">${formatPctEU(gp.bitcoin.unrealizedPct, 2, false, true)}</strong></div>
+    <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px;color:var(--ag-text-secondary)"><span>Base Capital Inversión:</span><span class="tabular-nums">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</span></div>
+    <div style="margin-top:4px;color:var(--ag-text-secondary)">${perfMetrics.pre2027 ? 'La medición TWR y TIR comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
   `
   );
 
@@ -171,6 +190,10 @@ export function renderDashboardView(data, ui) {
     ${formatBracketsHtml(kpiIncome)}
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:4px"><span>Opciones Cerr./Exp. Netas:</span><strong class="tabular-nums">${formatCurrencyEU(kpiIncome.optionsNetDisplay, cur)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px"><span>Dividendos Netos (In Portfolio = Yes):</span><strong class="tabular-nums">${formatCurrencyEU(kpiIncome.dividendsNetDisplay, cur)}</strong></div>
+    <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border)">
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Yield s/ Capital Inversión:</span><strong class="tabular-nums">${formatPctEU(kpiIncomeYieldPct, 2)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px;color:var(--ag-text-secondary)"><span>Primas ${formatPctEU(kpiOptYieldPct, 2)} · Div. ${formatPctEU(kpiDivYieldPct, 2)}</span><span class="tabular-nums">Base ${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</span></div>
+    </div>
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px;color:var(--ag-text-muted)"><span>Opciones Abiertas (excluidas, ${kpiIncome.optionsOpenCount}):</span><span class="tabular-nums">${formatCurrencyEU(kpiIncome.optionsOpenGrossDisplay, cur)}</span></div>
     <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);color:var(--ag-amber)">
       Informativo: NO se suma al Patrimonio Neto Total (se actualiza manualmente en Liquidez).
@@ -234,7 +257,7 @@ export function renderDashboardView(data, ui) {
           <span>Acc. ${formatPctEU(gp.weights.equitiesPct, 1)} · BTC ${formatPctEU(gp.weights.bitcoinPct, 1)} · Liq. ${formatPctEU(gp.weights.liquidityPct, 1)}</span>
         </div>
         <div class="mt-1.5 text-xs" style="color:var(--ag-text-muted)">
-          Excluye rentas anuales (se actualizan en Liquidez)
+          ${hasExcludedCash ? `Cap. Inv.: <strong style="color:var(--ag-text-secondary)">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</strong> · Pers. excl.: ${formatCurrencyEU(gp.personalCashDisplay, cur)}` : 'Excluye rentas anuales (se actualizan en Liquidez)'}
         </div>
       </div>
     `);
@@ -261,8 +284,9 @@ export function renderDashboardView(data, ui) {
             ${perfMetrics.hasData ? formatPctEU(perfMetrics.tirPct, 2, false, true) : '—'}
           </strong>
         </div>
-        <div class="mt-1 text-xs" style="color:var(--ag-text-muted)">
-          ${perfMetrics.hasData ? `${perfMetrics.label} · ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}` : (perfMetrics.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie registrada en el periodo')}
+        <div class="mt-1 flex items-center justify-between text-xs" style="color:var(--ag-text-muted)">
+          <span>Acc.: <strong class="tabular-nums" style="color:${gp.equities.totalUnrealizedPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${formatPctEU(gp.equities.totalUnrealizedPct, 1, false, true)}</strong></span>
+          <span>BTC: <strong class="tabular-nums" style="color:${gp.bitcoin.unrealizedPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${formatPctEU(gp.bitcoin.unrealizedPct, 1, false, true)}</strong></span>
         </div>
       </div>
     `);
@@ -285,8 +309,9 @@ export function renderDashboardView(data, ui) {
           <span>Opc. cerr. (-${formatPctEU(kpiIncome.effectiveIrpfRate, 1, true)}): <strong class="tabular-nums">${formatCurrencyEU(kpiIncome.optionsNetDisplay, cur)}</strong></span>
           <span>Div.: <strong class="tabular-nums">${formatCurrencyEU(kpiIncome.dividendsNetDisplay, cur)}</strong></span>
         </div>
-        <div class="mt-1 text-xs" style="color:var(--ag-amber)">
-          ${kpiIncome.effectivePeriodLabel} · No sumado · ${kpiIncome.optionsOpenCount} abiertas excl.
+        <div class="mt-1 flex items-center justify-between text-xs">
+          <span style="color:var(--ag-text-muted)">Yield s/ Cap. Inv.: <strong class="tabular-nums" style="color:var(--ag-positive)">${formatPctEU(kpiIncomeYieldPct, 2)}</strong></span>
+          <span style="color:var(--ag-amber)">${kpiIncome.effectivePeriodLabel} · ${kpiIncome.optionsOpenCount} ab. excl.</span>
         </div>
       </div>
     `);

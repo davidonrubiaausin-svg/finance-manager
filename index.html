@@ -1816,6 +1816,10 @@ function computeBitcoinMetrics(bitcoinState = {}, displayCurrency = 'EUR', usdTo
  */
 function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', usdToEur = 0.92) {
   let totalEur = 0;
+  let investedCashEur = 0;
+  let personalCashEur = 0;
+  let investedCount = 0;
+  let personalCount = 0;
   let weightedApyNumerator = 0;
   const byCurrencyEur = {};
   const byBrokerEur = {};
@@ -1824,10 +1828,18 @@ function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', usdToEu
     const bal = Number(acc.balance) || 0;
     const cur = (acc.currency || 'EUR').toUpperCase();
     const apy = Number(acc.apy) || 0;
+    const includeInReturn = acc.includeInReturn !== false;
     const valEur = convertCurrency(bal, cur, 'EUR', usdToEur);
     const valDisplay = convertCurrency(bal, cur, displayCurrency, usdToEur);
 
     totalEur += valEur;
+    if (includeInReturn) {
+      investedCashEur += valEur;
+      investedCount += 1;
+    } else {
+      personalCashEur += valEur;
+      personalCount += 1;
+    }
     weightedApyNumerator += valEur * apy;
     byCurrencyEur[cur] = (byCurrencyEur[cur] || 0) + valEur;
     const br = acc.broker || 'Otros';
@@ -1835,6 +1847,7 @@ function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', usdToEu
 
     return {
       ...acc,
+      includeInReturn,
       valueEur: valEur,
       valueDisplay: valDisplay,
       weightLiquidityPct: 0
@@ -1849,6 +1862,12 @@ function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', usdToEu
     accounts: enriched,
     totalEur,
     totalDisplay: convertCurrency(totalEur, 'EUR', displayCurrency, usdToEur),
+    investedCashEur,
+    investedCashDisplay: convertCurrency(investedCashEur, 'EUR', displayCurrency, usdToEur),
+    personalCashEur,
+    personalCashDisplay: convertCurrency(personalCashEur, 'EUR', displayCurrency, usdToEur),
+    investedCount,
+    personalCount,
     weightedApy: totalEur > 0 ? weightedApyNumerator / totalEur : 0,
     byCurrencyEur,
     byBrokerEur
@@ -1953,9 +1972,19 @@ function computeGlobalPortfolio(state) {
     }))
   ].sort((a, b) => b.valueEur - a.valueEur);
 
+  const investmentCapitalEur = eq.totalMarketEur + btc.currentValueEur + liq.investedCashEur;
+  const investmentCapitalDisplay = convertCurrency(investmentCapitalEur, 'EUR', displayCurrency, usdToEur);
+  const invEqPct = investmentCapitalEur > 0 ? (eq.totalMarketEur / investmentCapitalEur) * 100 : 0;
+  const invBtcPct = investmentCapitalEur > 0 ? (btc.currentValueEur / investmentCapitalEur) * 100 : 0;
+  const invCashPct = investmentCapitalEur > 0 ? (liq.investedCashEur / investmentCapitalEur) * 100 : 0;
+
   return {
     netWorthEur,
     netWorthDisplay,
+    investmentCapitalEur,
+    investmentCapitalDisplay,
+    personalCashEur: liq.personalCashEur,
+    personalCashDisplay: liq.personalCashDisplay,
     equities: eq,
     bitcoin: btc,
     liquidity: liq,
@@ -1963,6 +1992,11 @@ function computeGlobalPortfolio(state) {
       equitiesPct: eqWeightPct,
       bitcoinPct: btcWeightPct,
       liquidityPct: liqWeightPct
+    },
+    investmentWeights: {
+      equitiesPct: invEqPct,
+      bitcoinPct: invBtcPct,
+      investedCashPct: invCashPct
     },
     distributions: {
       assetClass: byAssetClass,
@@ -7028,6 +7062,20 @@ function renderModalHtml(data, ui) {
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Notas de la cuenta</label>
               <input name="notes" class="ag-input w-full" value="${escapeAttr(existing?.notes || '')}" placeholder="Ej. Efectivo independiente de opciones"/>
             </div>
+            <label class="flex items-start gap-2.5 p-2.5 rounded-lg cursor-pointer" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <input
+                type="checkbox"
+                name="includeInReturn"
+                class="mt-0.5"
+                ${!existing || existing.includeInReturn !== false ? 'checked' : ''}
+              />
+              <span class="text-xs leading-snug">
+                <strong style="color:var(--ag-text)">Contabilizar en rentabilidad / colateral (Capital de Inversión)</strong>
+                <span class="block mt-0.5" style="color:var(--ag-text-muted)">
+                  Desmarca para cuentas personales o colchón de desempleo: seguirán sumando en <em>Patrimonio Neto Total</em>, pero no distorsionarán tu TWR, TIR ni % de rentas.
+                </span>
+              </span>
+            </label>
             <div>
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Comentario del movimiento (si varía el saldo · visible en Evolución)</label>
               <input name="movementComment" class="ag-input w-full" placeholder="Ej. Aportación nueva de efectivo / Reembolso / Prima"/>
@@ -7417,14 +7465,20 @@ function renderDashboardView(data, ui) {
   const globalPeriodVal = allPeriodsMatch ? returnPeriod : 'CUSTOM';
 
   // Cálculos independientes según el periodo seleccionado para cada tarjeta KPI
+  // Usa Capital de Inversión (Acciones + BTC + liquidez marcada como inversión/colateral), excluyendo colchón personal.
+  const invCapEur = gp.investmentCapitalEur > 0 ? gp.investmentCapitalEur : gp.netWorthEur;
   const perfMetrics = computePeriodPerformanceMetrics(
     data.performanceSeries,
     data.cashFlows2027,
-    gp.netWorthEur,
+    invCapEur,
     returnPeriod,
     data.meta.benchmarkHorizon
   );
   const kpiIncome = computeNetIncomeMetrics(data, incomePeriod, incomePeriod === 'YTD' ? 'YTD' : null);
+  const kpiIncomeYieldPct = invCapEur > 0 ? (kpiIncome.totalNetEur / invCapEur) * 100 : 0;
+  const kpiOptYieldPct = invCapEur > 0 ? (kpiIncome.optionsNetEur / invCapEur) * 100 : 0;
+  const kpiDivYieldPct = invCapEur > 0 ? (kpiIncome.dividendsNetEur / invCapEur) * 100 : 0;
+  const hasExcludedCash = gp.personalCashEur > 0;
 
   const ddSeries = filterAndNormalizeByPeriod(data.performanceSeries, ddPeriod, data.meta.benchmarkHorizon);
   const ddPort = computeDrawdownStats(ddSeries.points, 'portfolio');
@@ -7478,6 +7532,11 @@ function renderDashboardView(data, ui) {
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Acciones (${formatPctEU(gp.weights.equitiesPct, 1)}):</span><strong class="tabular-nums">${formatCurrencyEU(gp.equities.totalMarketDisplay, cur)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Bitcoin (${formatPctEU(gp.weights.bitcoinPct, 1)}):</span><strong class="tabular-nums">${formatCurrencyEU(gp.bitcoin.currentValueDisplay, cur)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>Liquidez (${formatPctEU(gp.weights.liquidityPct, 1)}):</span><strong class="tabular-nums">${formatCurrencyEU(gp.liquidity.totalDisplay, cur)}</strong></div>
+    ${hasExcludedCash ? `
+    <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border)">
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Capital de Inversión (base rentab.):</span><strong class="tabular-nums">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px;color:var(--ag-amber)"><span>Liquidez personal excl.:</span><strong class="tabular-nums">${formatCurrencyEU(gp.personalCashDisplay, cur)}</strong></div>
+    </div>` : ''}
     <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);color:var(--ag-text-secondary)">
       No suma automáticamente dividendos ni primas de opciones para evitar doble contabilización con Liquidez.
     </div>
@@ -7486,14 +7545,22 @@ function renderDashboardView(data, ui) {
   const perfTip = escapeAttr(
     perfMetrics.hasData
       ? `
-    <div style="font-weight:600;margin-bottom:4px">Rentabilidad (${perfMetrics.label})</div>
+    <div style="font-weight:600;margin-bottom:4px">Rentabilidad (${perfMetrics.label}) · Capital de Inversión</div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TWR (Time-Weighted):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.twrPct, 2, false, true)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px"><span>TIR / MWR (ponderada capital):</span><strong class="tabular-nums">${formatPctEU(perfMetrics.tirPct, 2, false, true)}</strong></div>
+    <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border)">
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Acciones (s/ coste, excl. rentas):</span><strong class="tabular-nums">${formatPctEU(gp.equities.totalUnrealizedPct, 2, false, true)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Bitcoin (s/ coste medio WAC):</span><strong class="tabular-nums">${formatPctEU(gp.bitcoin.unrealizedPct, 2, false, true)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px;color:var(--ag-text-secondary)"><span>Base Capital Inversión:</span><span class="tabular-nums">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</span></div>
+    </div>
     <div style="margin-top:4px;color:var(--ag-text-secondary)">Ventana: ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}</div>
   `
       : `
     <div style="font-weight:600;margin-bottom:4px">Rentabilidad · Pendiente de inicio</div>
-    <div style="color:var(--ag-text-secondary)">${perfMetrics.pre2027 ? 'La medición TWR y TIR comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
+    <div style="display:flex;justify-content:space-between;gap:14px"><span>Acciones (s/ coste, excl. rentas):</span><strong class="tabular-nums">${formatPctEU(gp.equities.totalUnrealizedPct, 2, false, true)}</strong></div>
+    <div style="display:flex;justify-content:space-between;gap:14px"><span>Bitcoin (s/ coste medio WAC):</span><strong class="tabular-nums">${formatPctEU(gp.bitcoin.unrealizedPct, 2, false, true)}</strong></div>
+    <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px;color:var(--ag-text-secondary)"><span>Base Capital Inversión:</span><span class="tabular-nums">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</span></div>
+    <div style="margin-top:4px;color:var(--ag-text-secondary)">${perfMetrics.pre2027 ? 'La medición TWR y TIR comenzará el 01/01/2027.' : 'Sin datos registrados en el periodo seleccionado.'}</div>
   `
   );
 
@@ -7525,6 +7592,10 @@ function renderDashboardView(data, ui) {
     ${formatBracketsHtml(kpiIncome)}
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:4px"><span>Opciones Cerr./Exp. Netas:</span><strong class="tabular-nums">${formatCurrencyEU(kpiIncome.optionsNetDisplay, cur)}</strong></div>
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px"><span>Dividendos Netos (In Portfolio = Yes):</span><strong class="tabular-nums">${formatCurrencyEU(kpiIncome.dividendsNetDisplay, cur)}</strong></div>
+    <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border)">
+      <div style="display:flex;justify-content:space-between;gap:14px"><span>Yield s/ Capital Inversión:</span><strong class="tabular-nums">${formatPctEU(kpiIncomeYieldPct, 2)}</strong></div>
+      <div style="display:flex;justify-content:space-between;gap:14px;color:var(--ag-text-secondary)"><span>Primas ${formatPctEU(kpiOptYieldPct, 2)} · Div. ${formatPctEU(kpiDivYieldPct, 2)}</span><span class="tabular-nums">Base ${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</span></div>
+    </div>
     <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px;color:var(--ag-text-muted)"><span>Opciones Abiertas (excluidas, ${kpiIncome.optionsOpenCount}):</span><span class="tabular-nums">${formatCurrencyEU(kpiIncome.optionsOpenGrossDisplay, cur)}</span></div>
     <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);color:var(--ag-amber)">
       Informativo: NO se suma al Patrimonio Neto Total (se actualiza manualmente en Liquidez).
@@ -7588,7 +7659,7 @@ function renderDashboardView(data, ui) {
           <span>Acc. ${formatPctEU(gp.weights.equitiesPct, 1)} · BTC ${formatPctEU(gp.weights.bitcoinPct, 1)} · Liq. ${formatPctEU(gp.weights.liquidityPct, 1)}</span>
         </div>
         <div class="mt-1.5 text-xs" style="color:var(--ag-text-muted)">
-          Excluye rentas anuales (se actualizan en Liquidez)
+          ${hasExcludedCash ? `Cap. Inv.: <strong style="color:var(--ag-text-secondary)">${formatCurrencyEU(gp.investmentCapitalDisplay, cur)}</strong> · Pers. excl.: ${formatCurrencyEU(gp.personalCashDisplay, cur)}` : 'Excluye rentas anuales (se actualizan en Liquidez)'}
         </div>
       </div>
     `);
@@ -7615,8 +7686,9 @@ function renderDashboardView(data, ui) {
             ${perfMetrics.hasData ? formatPctEU(perfMetrics.tirPct, 2, false, true) : '—'}
           </strong>
         </div>
-        <div class="mt-1 text-xs" style="color:var(--ag-text-muted)">
-          ${perfMetrics.hasData ? `${perfMetrics.label} · ${formatDateEU(perfMetrics.startDate)} → ${formatDateEU(perfMetrics.endDate)}` : (perfMetrics.pre2027 ? 'Medición inicia el 01/01/2027' : 'Sin serie registrada en el periodo')}
+        <div class="mt-1 flex items-center justify-between text-xs" style="color:var(--ag-text-muted)">
+          <span>Acc.: <strong class="tabular-nums" style="color:${gp.equities.totalUnrealizedPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${formatPctEU(gp.equities.totalUnrealizedPct, 1, false, true)}</strong></span>
+          <span>BTC: <strong class="tabular-nums" style="color:${gp.bitcoin.unrealizedPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${formatPctEU(gp.bitcoin.unrealizedPct, 1, false, true)}</strong></span>
         </div>
       </div>
     `);
@@ -7639,8 +7711,9 @@ function renderDashboardView(data, ui) {
           <span>Opc. cerr. (-${formatPctEU(kpiIncome.effectiveIrpfRate, 1, true)}): <strong class="tabular-nums">${formatCurrencyEU(kpiIncome.optionsNetDisplay, cur)}</strong></span>
           <span>Div.: <strong class="tabular-nums">${formatCurrencyEU(kpiIncome.dividendsNetDisplay, cur)}</strong></span>
         </div>
-        <div class="mt-1 text-xs" style="color:var(--ag-amber)">
-          ${kpiIncome.effectivePeriodLabel} · No sumado · ${kpiIncome.optionsOpenCount} abiertas excl.
+        <div class="mt-1 flex items-center justify-between text-xs">
+          <span style="color:var(--ag-text-muted)">Yield s/ Cap. Inv.: <strong class="tabular-nums" style="color:var(--ag-positive)">${formatPctEU(kpiIncomeYieldPct, 2)}</strong></span>
+          <span style="color:var(--ag-amber)">${kpiIncome.effectivePeriodLabel} · ${kpiIncome.optionsOpenCount} ab. excl.</span>
         </div>
       </div>
     `);
@@ -9024,6 +9097,7 @@ function getLiquiditySortCols(displayCur) {
     { key: 'valueEur', label: `Valor en ${displayCur}`, num: true },
     { key: 'weightLiquidityPct', label: 'Peso Liquidez %', num: true },
     { key: 'apy', label: 'Remuneración', num: true },
+    { key: 'includeInReturn', label: 'En Rentabilidad', num: false },
     { key: 'lastUpdated', label: 'Última Actualización', num: false }
   ];
 }
@@ -9042,6 +9116,8 @@ function getLiqSortValue(acc, colKey) {
       return Number(acc.weightLiquidityPct) || 0;
     case 'apy':
       return Number(acc.apy) || 0;
+    case 'includeInReturn':
+      return acc.includeInReturn !== false ? 1 : 0;
     case 'lastUpdated':
       return String(acc.lastUpdated || '');
     default:
@@ -9052,7 +9128,7 @@ function getLiqSortValue(acc, colKey) {
 function sortLiquidityAccounts(accounts, sortState) {
   const key = sortState?.key || 'valueEur';
   const dir = sortState?.dir === 'asc' ? 'asc' : 'desc';
-  const isNum = key === 'valueEur' || key === 'weightLiquidityPct' || key === 'apy';
+  const isNum = key === 'valueEur' || key === 'weightLiquidityPct' || key === 'apy' || key === 'includeInReturn';
   const factor = dir === 'asc' ? 1 : -1;
 
   return [...accounts].sort((a, b) => {
@@ -9117,6 +9193,15 @@ function renderLiquidityView(data, ui = {}) {
           <div class="text-xs mt-1.5" style="color:var(--ag-text-muted)">
             Peso s/ Patrimonio Neto: <strong style="color:var(--ag-text)">${formatPctEU(gp.weights.liquidityPct, 2)}</strong>
           </div>
+          ${
+            liq.personalCashEur > 0
+              ? `<div class="text-xs mt-1" style="color:var(--ag-text-secondary)">
+                  Inversión: <strong>${formatCurrencyEU(liq.investedCashDisplay, cur)}</strong> · Personal excl.: <strong style="color:var(--ag-amber)">${formatCurrencyEU(liq.personalCashDisplay, cur)}</strong>
+                </div>`
+              : `<div class="text-xs mt-1" style="color:var(--ag-text-muted)">
+                  100 % incluida en Capital de Inversión
+                </div>`
+          }
         </div>
 
         <div class="ag-card">
@@ -9147,7 +9232,7 @@ function renderLiquidityView(data, ui = {}) {
       <!-- Aviso de Gestión Manual Independiente de Opciones -->
       <div class="ag-card py-3 px-4" style="background:var(--ag-surface-2)">
         <div class="text-xs" style="color:var(--ag-text-secondary)">
-          <strong style="color:var(--ag-text)">Gestión manual de efectivo:</strong> Los saldos de liquidez son totalmente independientes de la pestaña <em>Opciones</em> y <em>Dividendos</em>. Ajusta manualmente cada cuenta a medida que cobres o pagues primas y dividendos.
+          <strong style="color:var(--ag-text)">Gestión manual de efectivo:</strong> Los saldos son independientes de <em>Opciones</em> y <em>Dividendos</em>. Pulsa en <strong>En Rentabilidad</strong> para alternar cada cuenta entre <em>Inversión / Colateral</em> (incluida en TWR, TIR y % de rentas) y <em>Personal excl.</em> (solo suma en Patrimonio Neto Total).
         </div>
       </div>
 
@@ -9278,6 +9363,18 @@ function renderLiquidityView(data, ui = {}) {
                             <td class="num font-semibold cursor-help" data-tooltip-html="${valTip}">${formatCurrencyEU(acc.valueDisplay, cur)}</td>
                             <td class="num">${formatPctEU(acc.weightLiquidityPct, 2)}</td>
                             <td class="num">${formatPctEU(acc.apy, 2)}</td>
+                            <td>
+                              <button
+                                type="button"
+                                class="ag-badge cursor-pointer ${acc.includeInReturn !== false ? 'ag-badge-pos' : 'ag-badge-warn'}"
+                                style="border:none"
+                                data-action="toggle-cash-include-return"
+                                data-id="${acc.id}"
+                                title="${acc.includeInReturn !== false ? 'Incluida en Capital de Inversión (TWR, TIR y % de rentas). Pulsa para excluir como liquidez personal.' : 'Excluida de rentabilidad (solo suma en Patrimonio Neto Total). Pulsa para incluir como colateral / inversión.'}"
+                              >
+                                ${acc.includeInReturn !== false ? '✓ Inversión' : 'Excluida'}
+                              </button>
+                            </td>
                             <td>${formatDateEU(acc.lastUpdated)}</td>
                             <td class="num">
                               <div class="inline-flex items-center gap-1">
@@ -10589,7 +10686,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.19.3';
+const APP_BUILD_VERSION = '2026.12.22.1';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -12015,6 +12112,28 @@ function initPatrimonioApp(mountNode) {
       return;
     }
 
+    if (action === 'toggle-cash-include-return') {
+      const id = actionEl.getAttribute('data-id');
+      const acc = store.getData().liquidity.find((a) => a.id === id);
+      if (!acc) return;
+      const nextVal = acc.includeInReturn === false;
+      store.mutateLiquidityWithUndo(
+        `${nextVal ? 'Incluir en' : 'Excluir de'} rentabilidad (${acc.broker})`,
+        (d) => {
+          const item = d.liquidity.find((a) => a.id === id);
+          if (item) item.includeInReturn = nextVal;
+        },
+        `${acc.accountName || 'Cuenta'} → ${nextVal ? 'Capital de Inversión' : 'Liquidez Personal (excl.)'}`
+      );
+      store.updateUi((u) => {
+        u.toast = {
+          type: 'success',
+          message: `${acc.broker} (${acc.accountName}): ${nextVal ? 'incluida en rentabilidad / colateral' : 'excluida de rentabilidad (solo Patrimonio Neto)'}.`
+        };
+      });
+      return;
+    }
+
     if (action === 'undo-liquidity-change') {
       store.undoLastLiquidityChange();
       return;
@@ -12028,9 +12147,13 @@ function initPatrimonioApp(mountNode) {
           { key: 'currency', label: 'Divisa' },
           { key: 'balance', label: 'Saldo' },
           { key: 'apy', label: 'TAE' },
+          { key: 'includeInReturn', label: 'EnRentabilidad' },
           { key: 'lastUpdated', label: 'Actualizado' }
         ],
-        store.getData().liquidity
+        store.getData().liquidity.map((a) => ({
+          ...a,
+          includeInReturn: a.includeInReturn !== false ? 'Sí' : 'No'
+        }))
       );
       downloadTextFile('liquidez_cuentas.csv', csv, 'text/csv;charset=utf-8');
       return;
@@ -12772,6 +12895,7 @@ function initPatrimonioApp(mountNode) {
       const apy = Math.max(0, parseNumberFlexible(fd.get('apy')));
       const lastUpdated = String(fd.get('lastUpdated') || getCurrentSpainDateIso());
       const notes = String(fd.get('notes') || '').trim();
+      const includeInReturn = fd.get('includeInReturn') === 'on';
       const movementComment = String(fd.get('movementComment') || '').trim();
       const prevAcc = id ? store.getData().liquidity.find((a) => a.id === id) : null;
       const prevEur = prevAcc
@@ -12789,7 +12913,8 @@ function initPatrimonioApp(mountNode) {
             balance,
             apy,
             lastUpdated,
-            notes
+            notes,
+            includeInReturn
           };
           if (id) {
             const idx = d.liquidity.findIndex((a) => a.id === id);

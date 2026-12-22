@@ -447,6 +447,20 @@ export function renderModalHtml(data, ui) {
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Notas de la cuenta</label>
               <input name="notes" class="ag-input w-full" value="${escapeAttr(existing?.notes || '')}" placeholder="Ej. Efectivo independiente de opciones"/>
             </div>
+            <label class="flex items-start gap-2.5 p-2.5 rounded-lg cursor-pointer" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <input
+                type="checkbox"
+                name="includeInReturn"
+                class="mt-0.5"
+                ${!existing || existing.includeInReturn !== false ? 'checked' : ''}
+              />
+              <span class="text-xs leading-snug">
+                <strong style="color:var(--ag-text)">Contabilizar en rentabilidad / colateral (Capital de Inversión)</strong>
+                <span class="block mt-0.5" style="color:var(--ag-text-muted)">
+                  Desmarca para cuentas personales o colchón de desempleo: seguirán sumando en <em>Patrimonio Neto Total</em>, pero no distorsionarán tu TWR, TIR ni % de rentas.
+                </span>
+              </span>
+            </label>
             <div>
               <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Comentario del movimiento (si varía el saldo · visible en Evolución)</label>
               <input name="movementComment" class="ag-input w-full" placeholder="Ej. Aportación nueva de efectivo / Reembolso / Prima"/>

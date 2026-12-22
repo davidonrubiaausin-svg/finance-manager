@@ -16,6 +16,7 @@ function getLiquiditySortCols(displayCur) {
     { key: 'valueEur', label: `Valor en ${displayCur}`, num: true },
     { key: 'weightLiquidityPct', label: 'Peso Liquidez %', num: true },
     { key: 'apy', label: 'Remuneración', num: true },
+    { key: 'includeInReturn', label: 'En Rentabilidad', num: false },
     { key: 'lastUpdated', label: 'Última Actualización', num: false }
   ];
 }
@@ -34,6 +35,8 @@ function getLiqSortValue(acc, colKey) {
       return Number(acc.weightLiquidityPct) || 0;
     case 'apy':
       return Number(acc.apy) || 0;
+    case 'includeInReturn':
+      return acc.includeInReturn !== false ? 1 : 0;
     case 'lastUpdated':
       return String(acc.lastUpdated || '');
     default:
@@ -44,7 +47,7 @@ function getLiqSortValue(acc, colKey) {
 function sortLiquidityAccounts(accounts, sortState) {
   const key = sortState?.key || 'valueEur';
   const dir = sortState?.dir === 'asc' ? 'asc' : 'desc';
-  const isNum = key === 'valueEur' || key === 'weightLiquidityPct' || key === 'apy';
+  const isNum = key === 'valueEur' || key === 'weightLiquidityPct' || key === 'apy' || key === 'includeInReturn';
   const factor = dir === 'asc' ? 1 : -1;
 
   return [...accounts].sort((a, b) => {
@@ -110,6 +113,15 @@ export function renderLiquidityView(data, ui = {}) {
           <div class="text-xs mt-1.5" style="color:var(--ag-text-muted)">
             Peso s/ Patrimonio Neto: <strong style="color:var(--ag-text)">${formatPctEU(gp.weights.liquidityPct, 2)}</strong>
           </div>
+          ${
+            liq.personalCashEur > 0
+              ? `<div class="text-xs mt-1" style="color:var(--ag-text-secondary)">
+                  Inversión: <strong>${formatCurrencyEU(liq.investedCashDisplay, cur)}</strong> · Personal excl.: <strong style="color:var(--ag-amber)">${formatCurrencyEU(liq.personalCashDisplay, cur)}</strong>
+                </div>`
+              : `<div class="text-xs mt-1" style="color:var(--ag-text-muted)">
+                  100 % incluida en Capital de Inversión
+                </div>`
+          }
         </div>
 
         <div class="ag-card">
@@ -140,7 +152,7 @@ export function renderLiquidityView(data, ui = {}) {
       <!-- Aviso de Gestión Manual Independiente de Opciones -->
       <div class="ag-card py-3 px-4" style="background:var(--ag-surface-2)">
         <div class="text-xs" style="color:var(--ag-text-secondary)">
-          <strong style="color:var(--ag-text)">Gestión manual de efectivo:</strong> Los saldos de liquidez son totalmente independientes de la pestaña <em>Opciones</em> y <em>Dividendos</em>. Ajusta manualmente cada cuenta a medida que cobres o pagues primas y dividendos.
+          <strong style="color:var(--ag-text)">Gestión manual de efectivo:</strong> Los saldos son independientes de <em>Opciones</em> y <em>Dividendos</em>. Pulsa en <strong>En Rentabilidad</strong> para alternar cada cuenta entre <em>Inversión / Colateral</em> (incluida en TWR, TIR y % de rentas) y <em>Personal excl.</em> (solo suma en Patrimonio Neto Total).
         </div>
       </div>
 
@@ -271,6 +283,18 @@ export function renderLiquidityView(data, ui = {}) {
                             <td class="num font-semibold cursor-help" data-tooltip-html="${valTip}">${formatCurrencyEU(acc.valueDisplay, cur)}</td>
                             <td class="num">${formatPctEU(acc.weightLiquidityPct, 2)}</td>
                             <td class="num">${formatPctEU(acc.apy, 2)}</td>
+                            <td>
+                              <button
+                                type="button"
+                                class="ag-badge cursor-pointer ${acc.includeInReturn !== false ? 'ag-badge-pos' : 'ag-badge-warn'}"
+                                style="border:none"
+                                data-action="toggle-cash-include-return"
+                                data-id="${acc.id}"
+                                title="${acc.includeInReturn !== false ? 'Incluida en Capital de Inversión (TWR, TIR y % de rentas). Pulsa para excluir como liquidez personal.' : 'Excluida de rentabilidad (solo suma en Patrimonio Neto Total). Pulsa para incluir como colateral / inversión.'}"
+                              >
+                                ${acc.includeInReturn !== false ? '✓ Inversión' : 'Excluida'}
+                              </button>
+                            </td>
                             <td>${formatDateEU(acc.lastUpdated)}</td>
                             <td class="num">
                               <div class="inline-flex items-center gap-1">

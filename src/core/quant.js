@@ -219,6 +219,10 @@ export function computeBitcoinMetrics(bitcoinState = {}, displayCurrency = 'EUR'
  */
 export function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', usdToEur = 0.92) {
   let totalEur = 0;
+  let investedCashEur = 0;
+  let personalCashEur = 0;
+  let investedCount = 0;
+  let personalCount = 0;
   let weightedApyNumerator = 0;
   const byCurrencyEur = {};
   const byBrokerEur = {};
@@ -227,10 +231,18 @@ export function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', 
     const bal = Number(acc.balance) || 0;
     const cur = (acc.currency || 'EUR').toUpperCase();
     const apy = Number(acc.apy) || 0;
+    const includeInReturn = acc.includeInReturn !== false;
     const valEur = convertCurrency(bal, cur, 'EUR', usdToEur);
     const valDisplay = convertCurrency(bal, cur, displayCurrency, usdToEur);
 
     totalEur += valEur;
+    if (includeInReturn) {
+      investedCashEur += valEur;
+      investedCount += 1;
+    } else {
+      personalCashEur += valEur;
+      personalCount += 1;
+    }
     weightedApyNumerator += valEur * apy;
     byCurrencyEur[cur] = (byCurrencyEur[cur] || 0) + valEur;
     const br = acc.broker || 'Otros';
@@ -238,6 +250,7 @@ export function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', 
 
     return {
       ...acc,
+      includeInReturn,
       valueEur: valEur,
       valueDisplay: valDisplay,
       weightLiquidityPct: 0
@@ -252,6 +265,12 @@ export function computeLiquidityMetrics(accounts = [], displayCurrency = 'EUR', 
     accounts: enriched,
     totalEur,
     totalDisplay: convertCurrency(totalEur, 'EUR', displayCurrency, usdToEur),
+    investedCashEur,
+    investedCashDisplay: convertCurrency(investedCashEur, 'EUR', displayCurrency, usdToEur),
+    personalCashEur,
+    personalCashDisplay: convertCurrency(personalCashEur, 'EUR', displayCurrency, usdToEur),
+    investedCount,
+    personalCount,
     weightedApy: totalEur > 0 ? weightedApyNumerator / totalEur : 0,
     byCurrencyEur,
     byBrokerEur
@@ -356,9 +375,19 @@ export function computeGlobalPortfolio(state) {
     }))
   ].sort((a, b) => b.valueEur - a.valueEur);
 
+  const investmentCapitalEur = eq.totalMarketEur + btc.currentValueEur + liq.investedCashEur;
+  const investmentCapitalDisplay = convertCurrency(investmentCapitalEur, 'EUR', displayCurrency, usdToEur);
+  const invEqPct = investmentCapitalEur > 0 ? (eq.totalMarketEur / investmentCapitalEur) * 100 : 0;
+  const invBtcPct = investmentCapitalEur > 0 ? (btc.currentValueEur / investmentCapitalEur) * 100 : 0;
+  const invCashPct = investmentCapitalEur > 0 ? (liq.investedCashEur / investmentCapitalEur) * 100 : 0;
+
   return {
     netWorthEur,
     netWorthDisplay,
+    investmentCapitalEur,
+    investmentCapitalDisplay,
+    personalCashEur: liq.personalCashEur,
+    personalCashDisplay: liq.personalCashDisplay,
     equities: eq,
     bitcoin: btc,
     liquidity: liq,
@@ -366,6 +395,11 @@ export function computeGlobalPortfolio(state) {
       equitiesPct: eqWeightPct,
       bitcoinPct: btcWeightPct,
       liquidityPct: liqWeightPct
+    },
+    investmentWeights: {
+      equitiesPct: invEqPct,
+      bitcoinPct: invBtcPct,
+      investedCashPct: invCashPct
     },
     distributions: {
       assetClass: byAssetClass,
