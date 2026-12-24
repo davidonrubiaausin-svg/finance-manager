@@ -2373,6 +2373,35 @@ function getOptionNormalizedStatus(optRow) {
 }
 
 /**
+ * Calcula dinámicamente "Days to Maturity" (columna O de 'Tracker Options') replicando la fórmula exacta del Excel:
+ * =IF(H="","",IF(T="Closed","Closed",IF(H<TODAY(),"Expired",H-TODAY())))
+ * Evita valores desfasados por caché de Excel (.xlsx) o por abrir la app días después de la última carga.
+ */
+function computeOptionDaysToMaturity(optRow, refDateIso = null) {
+  if (!optRow) return null;
+  const statusT = String(optRow.T ?? '').trim().toLowerCase();
+  const rawO = optRow.O;
+  const rawOStr = String(rawO ?? '').trim().toLowerCase();
+  if (statusT === 'closed' || rawOStr === 'closed') return 'Closed';
+
+  const expIso = typeof optRow.H === 'string' ? optRow.H.trim().slice(0, 10) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expIso)) {
+    return rawO ?? null;
+  }
+
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const expDay = isoDateToUtcDayNum(expIso);
+  const todayDay = isoDateToUtcDayNum(todayIso);
+  if (!Number.isFinite(expDay) || !Number.isFinite(todayDay)) {
+    return rawO ?? null;
+  }
+
+  const diffDays = expDay - todayDay;
+  if (diffDays < 0) return 'Expired';
+  return diffDays;
+}
+
+/**
  * Escala oficial estatal + autonómica de la Base Liquidable del Ahorro IRPF España (AEAT 2025/2026/2027).
  */
 const SPAIN_SAVINGS_TAX_BRACKETS = [
@@ -3776,6 +3805,10 @@ async function parseOptionsTrackerXlsx(arrayBuffer, previousRows = []) {
     }
     if (item.M === null && strike > 0 && qty > 0) {
       item.M = roundIfNum(((qty * 100 * prem) - fees) / (strike * 100 * qty));
+    }
+    // Recalcular Days to Maturity (O) con la fecha actual para no arrastrar valores cacheados obsoletos de TODAY() en Excel
+    if (item.H) {
+      item.O = computeOptionDaysToMaturity(item);
     }
 
     parsedRows.push(item);
@@ -9453,12 +9486,14 @@ function renderOptionDtmBadge(rawVal) {
   return s;
 }
 
-function formatOptionCell(colKey, rawVal) {
+function formatOptionCell(colKey, rawVal, row = null) {
+  if (colKey === 'O') {
+    const dynamicVal = row ? computeOptionDaysToMaturity(row) : rawVal;
+    if (dynamicVal === null || dynamicVal === undefined || dynamicVal === '') return '—';
+    return renderOptionDtmBadge(dynamicVal);
+  }
   if (rawVal === null || rawVal === undefined || rawVal === '') return '—';
   if (DATE_COLS.has(colKey)) return formatDateEU(rawVal);
-  if (colKey === 'O') {
-    return renderOptionDtmBadge(rawVal);
-  }
   if (colKey === 'T') {
     return `<span class="ag-badge ag-badge-info">${rawVal}</span>`;
   }
@@ -9499,8 +9534,8 @@ function sortOptionRows(rows, optSort) {
   const dateCol = DATE_COLS.has(colKey);
 
   return [...rows].sort((a, b) => {
-    const av = a[colKey];
-    const bv = b[colKey];
+    const av = colKey === 'O' ? computeOptionDaysToMaturity(a) : a[colKey];
+    const bv = colKey === 'O' ? computeOptionDaysToMaturity(b) : b[colKey];
     const aEmpty = av === null || av === undefined || av === '';
     const bEmpty = bv === null || bv === undefined || bv === '';
     if (aEmpty && bEmpty) return 0;
@@ -10191,7 +10226,7 @@ function renderOptionsView(data, ui) {
                       ${activeCols
                         .map(
                           ([colKey]) =>
-                            `<td class="${isNumericOptCol(colKey) ? 'num' : ''}">${formatOptionCell(colKey, row[colKey])}</td>`
+                            `<td class="${isNumericOptCol(colKey) ? 'num' : ''}">${formatOptionCell(colKey, row[colKey], row)}</td>`
                         )
                         .join('')}
                     </tr>

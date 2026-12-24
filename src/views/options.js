@@ -10,6 +10,7 @@ import {
 import {
   getOptionEffectiveDate,
   getOptionNormalizedStatus,
+  computeOptionDaysToMaturity,
   computeProgressiveSavingsTaxSpain,
   computeOptionsRiskExposureSeries,
   OPTIONS_RISK_CUSTOM_MIN_DATE
@@ -54,12 +55,14 @@ function renderOptionDtmBadge(rawVal) {
   return s;
 }
 
-function formatOptionCell(colKey, rawVal) {
+function formatOptionCell(colKey, rawVal, row = null) {
+  if (colKey === 'O') {
+    const dynamicVal = row ? computeOptionDaysToMaturity(row) : rawVal;
+    if (dynamicVal === null || dynamicVal === undefined || dynamicVal === '') return '—';
+    return renderOptionDtmBadge(dynamicVal);
+  }
   if (rawVal === null || rawVal === undefined || rawVal === '') return '—';
   if (DATE_COLS.has(colKey)) return formatDateEU(rawVal);
-  if (colKey === 'O') {
-    return renderOptionDtmBadge(rawVal);
-  }
   if (colKey === 'T') {
     return `<span class="ag-badge ag-badge-info">${rawVal}</span>`;
   }
@@ -100,8 +103,8 @@ function sortOptionRows(rows, optSort) {
   const dateCol = DATE_COLS.has(colKey);
 
   return [...rows].sort((a, b) => {
-    const av = a[colKey];
-    const bv = b[colKey];
+    const av = colKey === 'O' ? computeOptionDaysToMaturity(a) : a[colKey];
+    const bv = colKey === 'O' ? computeOptionDaysToMaturity(b) : b[colKey];
     const aEmpty = av === null || av === undefined || av === '';
     const bEmpty = bv === null || bv === undefined || bv === '';
     if (aEmpty && bEmpty) return 0;
@@ -793,7 +796,7 @@ export function renderOptionsView(data, ui) {
                       ${activeCols
                         .map(
                           ([colKey]) =>
-                            `<td class="${isNumericOptCol(colKey) ? 'num' : ''}">${formatOptionCell(colKey, row[colKey])}</td>`
+                            `<td class="${isNumericOptCol(colKey) ? 'num' : ''}">${formatOptionCell(colKey, row[colKey], row)}</td>`
                         )
                         .join('')}
                     </tr>

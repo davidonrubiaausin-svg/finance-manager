@@ -778,6 +778,35 @@ export function getOptionNormalizedStatus(optRow) {
 }
 
 /**
+ * Calcula dinámicamente "Days to Maturity" (columna O de 'Tracker Options') replicando la fórmula exacta del Excel:
+ * =IF(H="","",IF(T="Closed","Closed",IF(H<TODAY(),"Expired",H-TODAY())))
+ * Evita valores desfasados por caché de Excel (.xlsx) o por abrir la app días después de la última carga.
+ */
+export function computeOptionDaysToMaturity(optRow, refDateIso = null) {
+  if (!optRow) return null;
+  const statusT = String(optRow.T ?? '').trim().toLowerCase();
+  const rawO = optRow.O;
+  const rawOStr = String(rawO ?? '').trim().toLowerCase();
+  if (statusT === 'closed' || rawOStr === 'closed') return 'Closed';
+
+  const expIso = typeof optRow.H === 'string' ? optRow.H.trim().slice(0, 10) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expIso)) {
+    return rawO ?? null;
+  }
+
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const expDay = isoDateToUtcDayNum(expIso);
+  const todayDay = isoDateToUtcDayNum(todayIso);
+  if (!Number.isFinite(expDay) || !Number.isFinite(todayDay)) {
+    return rawO ?? null;
+  }
+
+  const diffDays = expDay - todayDay;
+  if (diffDays < 0) return 'Expired';
+  return diffDays;
+}
+
+/**
  * Escala oficial estatal + autonómica de la Base Liquidable del Ahorro IRPF España (AEAT 2025/2026/2027).
  */
 export const SPAIN_SAVINGS_TAX_BRACKETS = [

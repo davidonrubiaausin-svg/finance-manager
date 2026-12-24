@@ -1,5 +1,6 @@
 // Lector nativo de plantillas Excel (.xlsx) sin dependencias externas (compatible con CSP estricto y navegador/Node)
 // Usa lectura del Directorio Central ZIP + DecompressionStream('deflate-raw') + parseo OpenXML
+import { computeOptionDaysToMaturity } from './quant.js';
 
 function decodeUtf8(uint8) {
   return new TextDecoder('utf-8').decode(uint8);
@@ -308,6 +309,10 @@ export async function parseOptionsTrackerXlsx(arrayBuffer, previousRows = []) {
     }
     if (item.M === null && strike > 0 && qty > 0) {
       item.M = roundIfNum(((qty * 100 * prem) - fees) / (strike * 100 * qty));
+    }
+    // Recalcular Days to Maturity (O) con la fecha actual para no arrastrar valores cacheados obsoletos de TODAY() en Excel
+    if (item.H) {
+      item.O = computeOptionDaysToMaturity(item);
     }
 
     parsedRows.push(item);
