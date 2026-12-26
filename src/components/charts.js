@@ -988,4 +988,351 @@ export function mountWealthEvolutionChart(container, wealthSeries = {}, rootShel
   });
 }
 
+/**
+ * 7) Gráfico Histórico de Cotización Bitcoin (BTC/USD y BTC/EUR)
+ * Soporta vista individual (USD o EUR) o comparativa simultánea (Ambos), escala lineal/logarítmica,
+ * línea opcional de precio medio de compra y marcadores de operaciones fechadas.
+ */
+export function mountBitcoinHistoryChart(container, payload, options = {}, rootShell) {
+  if (!container) return;
+  const points = Array.isArray(payload?.points) ? payload.points : [];
+  if (points.length < 2) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Sin datos históricos disponibles para el rango seleccionado.</div>`;
+    return;
+  }
+
+  const pair = options.pair === 'USD' || options.pair === 'EUR' ? options.pair : 'BOTH';
+  const logScale = Boolean(options.logScale);
+  const showAvgBuy = Boolean(options.showAvgBuy);
+  const intraday = Boolean(payload?.intraday);
+  const showUsd = pair === 'BOTH' || pair === 'USD';
+  const showEur = pair === 'BOTH' || pair === 'EUR';
+
+  const USD_COLOR = '#f59e0b';
+  const EUR_COLOR = '#2b8ff3';
+
+  const width = Math.max(300, container.clientWidth || 760);
+  const height = 300;
+  const padL = width < 480 ? 58 : 78;
+  const padR = 16;
+  const padT = 18;
+  const padB = 30;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  points.forEach((pt) => {
+    if (showUsd && Number.isFinite(pt.usd) && pt.usd > 0) {
+      if (pt.usd < minVal) minVal = pt.usd;
+      if (pt.usd > maxVal) maxVal = pt.usd;
+    }
+    if (showEur && Number.isFinite(pt.eur) && pt.eur > 0) {
+      if (pt.eur < minVal) minVal = pt.eur;
+      if (pt.eur > maxVal) maxVal = pt.eur;
+    }
+  });
+
+  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || maxVal <= 0) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Sin cotizaciones válidas para el par seleccionado.</div>`;
+    return;
+  }
+
+  const avgRefVal =
+    showAvgBuy
+      ? pair === 'USD'
+        ? Number(options.avgBuyUsd) || 0
+        : Number(options.avgBuyEur) || 0
+      : 0;
+  const avgRefCur = pair === 'USD' ? 'USD' : 'EUR';
+
+  // Transformación lineal o logarítmica para el eje Y
+  const safeMin = Math.max(0.01, minVal);
+  const toScale = (v) => (logScale ? Math.log10(Math.max(0.01, v)) : v);
+  const fromScale = (s) => (logScale ? Math.pow(10, s) : s);
+
+  const sMinRaw = toScale(safeMin);
+  const sMaxRaw = toScale(maxVal);
+  const sSpan = Math.max(logScale ? 0.08 : Math.max(maxVal * 0.04, 100), sMaxRaw - sMinRaw);
+  const yScaleMin = logScale ? sMinRaw - sSpan * 0.08 : Math.max(0, sMinRaw - sSpan * 0.08);
+  const yScaleMax = sMaxRaw + sSpan * 0.08;
+
+  const xOf = (idx) => padL + (points.length <= 1 ? 0 : (idx / (points.length - 1)) * plotW);
+  const yOf = (val) => {
+    const s = toScale(val);
+    return padT + plotH - ((s - yScaleMin) / Math.max(1e-6, yScaleMax - yScaleMin)) * plotH;
+  };
+
+  const formatYAxis = (val) => {
+    const sym = pair === 'USD' ? ' $' : pair === 'EUR' ? ' €' : '';
+    if (width < 480 && val >= 1000) {
+      const dec = val < 10000 ? 1 : 0;
+      return `${formatNumberEU(val / 1000, dec)}k${sym}`;
+    }
+    const dec = val < 100 ? 1 : 0;
+    return `${formatNumberEU(val, dec)}${sym}`;
+  };
+
+  const yTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const s = yScaleMin + ((yScaleMax - yScaleMin) * i) / 4;
+    const v = fromScale(s);
+    yTicks.push({ v, y: padT + plotH - (i / 4) * plotH });
+  }
+
+  const xTickCount = Math.min(points.length, width < 480 ? 4 : 6);
+  const xTicks = [];
+  const usedX = new Set();
+  for (let i = 0; i < xTickCount; i++) {
+    const idx = xTickCount <= 1 ? 0 : Math.round((i * (points.length - 1)) / (xTickCount - 1));
+    if (usedX.has(idx)) continue;
+    usedX.add(idx);
+    const pt = points[idx];
+    const lbl =
+      payload.range === 'MAX' || payload.range === '5Y'
+        ? formatMonthLabelEU(pt.date.slice(0, 7))
+        : formatDateEU(pt.date);
+    xTicks.push({ idx, x: xOf(idx), label: lbl });
+  }
+
+  const buildPath = (key) => {
+    let d = '';
+    let firstValidIdx = -1;
+    let lastValidIdx = -1;
+    for (let i = 0; i < points.length; i++) {
+      const v = points[i][key];
+      if (!Number.isFinite(v) || v <= 0) continue;
+      const cmd = firstValidIdx === -1 ? 'M' : 'L';
+      d += `${d ? ' ' : ''}${cmd}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`;
+      if (firstValidIdx === -1) firstValidIdx = i;
+      lastValidIdx = i;
+    }
+    const area =
+      firstValidIdx >= 0 && lastValidIdx > firstValidIdx
+        ? `${d} L${xOf(lastValidIdx).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(firstValidIdx).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+        : '';
+    return { d, area };
+  };
+
+  const usdSeries = showUsd ? buildPath('usd') : { d: '', area: '' };
+  const eurSeries = showEur ? buildPath('eur') : { d: '', area: '' };
+
+  // Línea de referencia de precio medio de compra del usuario (solo si cae dentro del rango visible)
+  let avgBuySvg = '';
+  if (avgRefVal > 0) {
+    const avgY = yOf(avgRefVal);
+    if (avgY >= padT + 4 && avgY <= padT + plotH - 4) {
+      const avgLabel =
+        pair === 'BOTH'
+          ? `Precio medio (EUR): ${formatCurrencyEU(avgRefVal, 'EUR', 0)}`
+          : `Precio medio: ${formatCurrencyEU(avgRefVal, avgRefCur, 0)}`;
+      avgBuySvg = `
+        <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${width - padR}" y2="${avgY.toFixed(1)}" stroke="#22c58b" stroke-dasharray="5 4" stroke-opacity="0.82" stroke-width="1.35"/>
+        <text x="${width - padR - 4}" y="${Math.max(padT + 11, avgY - 5).toFixed(1)}" text-anchor="end" font-size="11" fill="#22c58b" class="tabular-nums">${avgLabel}</text>
+      `;
+    }
+  }
+
+  // Marcadores opcionales de operaciones BTC fechadas dentro de la ventana visible
+  const txsByDate = new Map();
+  const txMarkers = [];
+  if (Array.isArray(options.transactions) && options.transactions.length) {
+    const firstDate = points[0].date;
+    const lastDate = points[points.length - 1].date;
+    options.transactions.forEach((tx) => {
+      if (!tx || tx.pre2027 || !tx.date) return;
+      const dStr = String(tx.date).slice(0, 10);
+      if (dStr < firstDate || dStr > lastDate) return;
+      if (!txsByDate.has(dStr)) txsByDate.set(dStr, []);
+      txsByDate.get(dStr).push(tx);
+    });
+    if (txsByDate.size) {
+      const markerKey = pair === 'USD' ? 'usd' : 'eur';
+      const seenDates = new Set();
+      points.forEach((pt, idx) => {
+        if (!txsByDate.has(pt.date) || seenDates.has(pt.date)) return;
+        const val = pt[markerKey] || pt.usd || pt.eur;
+        if (!Number.isFinite(val) || val <= 0) return;
+        seenDates.add(pt.date);
+        const dayTxs = txsByDate.get(pt.date);
+        const hasSell = dayTxs.some((t) => (t.type || 'BUY').toUpperCase() === 'SELL');
+        const hasBuy = dayTxs.some((t) => (t.type || 'BUY').toUpperCase() !== 'SELL');
+        const color = hasBuy && !hasSell ? '#22c58b' : !hasBuy && hasSell ? '#ef4444' : '#a855f7';
+        txMarkers.push({ x: xOf(idx), y: yOf(val), color });
+      });
+    }
+  }
+
+  const txMarkersSvg = txMarkers
+    .map(
+      (m) =>
+        `<circle cx="${m.x.toFixed(1)}" cy="${m.y.toFixed(1)}" r="4" fill="${m.color}" stroke="var(--ag-surface)" stroke-width="1.6"/>`
+    )
+    .join('');
+
+  const firstUsd = points.find((p) => Number.isFinite(p.usd) && p.usd > 0)?.usd || null;
+  const firstEur = points.find((p) => Number.isFinite(p.eur) && p.eur > 0)?.eur || null;
+
+  container.innerHTML = `
+    <svg data-chart-interactive="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+      ${yTicks
+        .map(
+          (t) => `
+        <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${width - padR}" y2="${t.y.toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>
+        <text x="${padL - 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${formatYAxis(t.v)}</text>
+      `
+        )
+        .join('')}
+      ${avgBuySvg}
+      ${showUsd && usdSeries.area ? `<path d="${usdSeries.area}" fill="${USD_COLOR}" fill-opacity="${pair === 'BOTH' ? '0.07' : '0.13'}"></path>` : ''}
+      ${showEur && eurSeries.area ? `<path d="${eurSeries.area}" fill="${EUR_COLOR}" fill-opacity="${pair === 'BOTH' ? '0.09' : '0.13'}"></path>` : ''}
+      ${showUsd && usdSeries.d ? `<path d="${usdSeries.d}" fill="none" stroke="${USD_COLOR}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>` : ''}
+      ${showEur && eurSeries.d ? `<path d="${eurSeries.d}" fill="none" stroke="${EUR_COLOR}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>` : ''}
+      ${txMarkersSvg}
+      ${xTicks
+        .map(
+          (t, i) => `
+        <text x="${t.x.toFixed(1)}" y="${height - 6}" text-anchor="${i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      <line class="ag-btc-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--ag-text-secondary)" stroke-width="1" stroke-dasharray="3 3" style="opacity:0"/>
+      <g class="ag-btc-dots"></g>
+      <rect class="ag-btc-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;touch-action:pan-y"/>
+    </svg>
+  `;
+
+  const svg = container.querySelector('svg');
+  const hit = svg.querySelector('.ag-btc-hit');
+  const cross = svg.querySelector('.ag-btc-cross');
+  const dotsG = svg.querySelector('.ag-btc-dots');
+
+  function formatPointDateLabel(pt) {
+    if (!intraday) return formatDateEU(pt.date);
+    try {
+      return (
+        new Intl.DateTimeFormat('es-ES', {
+          timeZone: 'Europe/Madrid',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        }).format(new Date(pt.ts * 1000)) + ' CET'
+      );
+    } catch {
+      return formatDateEU(pt.date);
+    }
+  }
+
+  function updateHover(clientX, clientY) {
+    const rect = svg.getBoundingClientRect();
+    const scaleX = width / Math.max(1, rect.width);
+    const relX = (clientX - rect.left) * scaleX - padL;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
+    const idx = Math.round(ratio * (points.length - 1));
+    const pt = points[idx];
+    if (!pt) return;
+
+    const cx = xOf(idx);
+    cross.setAttribute('x1', cx.toFixed(1));
+    cross.setAttribute('x2', cx.toFixed(1));
+    cross.style.opacity = '0.75';
+
+    let dotsHtml = '';
+    if (showUsd && Number.isFinite(pt.usd) && pt.usd > 0) {
+      dotsHtml += `<circle cx="${cx.toFixed(1)}" cy="${yOf(pt.usd).toFixed(1)}" r="4.6" fill="${USD_COLOR}" stroke="var(--ag-surface)" stroke-width="1.8"/>`;
+    }
+    if (showEur && Number.isFinite(pt.eur) && pt.eur > 0) {
+      dotsHtml += `<circle cx="${cx.toFixed(1)}" cy="${yOf(pt.eur).toFixed(1)}" r="4.6" fill="${EUR_COLOR}" stroke="var(--ag-surface)" stroke-width="1.8"/>`;
+    }
+    dotsG.innerHTML = dotsHtml;
+
+    const usdPct = firstUsd && pt.usd ? ((pt.usd - firstUsd) / firstUsd) * 100 : null;
+    const eurPct = firstEur && pt.eur ? ((pt.eur - firstEur) / firstEur) * 100 : null;
+    const impliedFx = pt.usd && pt.eur ? pt.eur / pt.usd : null;
+
+    const dayTxs = txsByDate.get(pt.date) || [];
+    const txsHtml = dayTxs.length
+      ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px">
+          ${dayTxs
+            .map((tx) => {
+              const isSell = (tx.type || 'BUY').toUpperCase() === 'SELL';
+              return `<div style="display:flex;justify-content:space-between;gap:10px;margin-top:2px">
+                <span style="color:${isSell ? 'var(--ag-negative)' : 'var(--ag-positive)'};font-weight:600">${isSell ? '● Venta' : '● Compra'}</span>
+                <span class="tabular-nums">${formatNumberEU(tx.amountBtc, 6)} BTC @ ${formatCurrencyEU(tx.unitPrice, tx.currency, 0)}</span>
+              </div>`;
+            })
+            .join('')}
+        </div>`
+      : '';
+
+    const html = `
+      <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px;display:flex;justify-content:space-between;gap:12px">
+        <span>${formatPointDateLabel(pt)}</span>
+        <span style="color:var(--ag-text-muted);font-weight:500">${payload.range || ''}</span>
+      </div>
+      ${
+        showUsd && pt.usd
+          ? `<div style="display:flex;justify-content:space-between;gap:14px">
+              <span><span style="color:${USD_COLOR}">●</span> BTC / USD:</span>
+              <strong class="tabular-nums">
+                ${formatCurrencyEU(pt.usd, 'USD', 2)}
+                ${usdPct !== null ? `<span style="font-weight:500;margin-left:4px;color:${usdPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">(${formatPctEU(usdPct, 1, false, true)})</span>` : ''}
+              </strong>
+            </div>`
+          : ''
+      }
+      ${
+        showEur && pt.eur
+          ? `<div style="display:flex;justify-content:space-between;gap:14px;margin-top:${showUsd ? '3px' : '0'}">
+              <span><span style="color:${EUR_COLOR}">●</span> BTC / EUR:</span>
+              <strong class="tabular-nums">
+                ${formatCurrencyEU(pt.eur, 'EUR', 2)}
+                ${eurPct !== null ? `<span style="font-weight:500;margin-left:4px;color:${eurPct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">(${formatPctEU(eurPct, 1, false, true)})</span>` : ''}
+              </strong>
+            </div>`
+          : ''
+      }
+      ${
+        impliedFx !== null
+          ? `<div style="display:flex;justify-content:space-between;gap:14px;margin-top:4px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px;color:var(--ag-text-secondary)">
+              <span>FX implícito (1 USD):</span>
+              <span class="tabular-nums">${formatNumberEU(impliedFx, 4)} €</span>
+            </div>`
+          : ''
+      }
+      ${txsHtml}
+    `;
+    showTooltip(clientX, clientY, html, rootShell);
+  }
+
+  hit.addEventListener('mousemove', (e) => updateHover(e.clientX, e.clientY));
+  hit.addEventListener('mouseleave', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+  hit.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener('touchend', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+}
+
 export { escapeAttr };

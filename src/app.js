@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.22.1';
+const APP_BUILD_VERSION = '2026.12.26.1';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -25,7 +25,8 @@ import {
   getMsUntilNext12Cet,
   getMsUntilNextUsSyncCet,
   fetchOfficialEcbFxRate,
-  fetchOfficialBitcoinHourlyPrice
+  fetchOfficialBitcoinHourlyPrice,
+  fetchBitcoinHistoricalPrices
 } from './core/marketQuotes.js';
 import { computeGlobalPortfolio, recordWealthEvent, getCurrentSpainDateIso } from './core/quant.js';
 import { parseOptionsTrackerXlsx, parseDividendsTrackerXlsx } from './core/xlsxParser.js';
@@ -56,7 +57,7 @@ import {
 import { bindDeclarativeTooltips, hideTooltip } from './components/tooltip.js';
 import { renderDashboardView, mountDashboardCharts } from './views/dashboard.js';
 import { renderEquitiesView, mountEquitiesCharts } from './views/equities.js';
-import { renderBitcoinView } from './views/bitcoin.js';
+import { renderBitcoinView, mountBitcoinCharts } from './views/bitcoin.js';
 import { renderLiquidityView } from './views/liquidity.js';
 import { renderOptionsView, mountOptionsCharts } from './views/options.js';
 import { renderDividendsView } from './views/dividends.js';
@@ -347,6 +348,8 @@ export function initPatrimonioApp(mountNode) {
       mountDashboardCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'equities') {
       mountEquitiesCharts(mountNode, data, ui);
+    } else if (ui.activeTab === 'bitcoin') {
+      mountBitcoinCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'options') {
       mountOptionsCharts(mountNode, data, ui);
     }
@@ -631,6 +634,38 @@ export function initPatrimonioApp(mountNode) {
       await syncBitcoinHourlySpot();
       scheduleHourlyBtcSync();
     }, msToNextHour);
+  }
+
+  let btcHistoryReqSeq = 0;
+  async function loadBitcoinHistory(rangeId = null, { forceRefresh = false } = {}) {
+    const targetRange = rangeId || store.getUi().btcChart?.range || '1Y';
+    const seq = ++btcHistoryReqSeq;
+    store.updateUi((u) => {
+      if (!u.btcChart) {
+        u.btcChart = { pair: 'BOTH', range: targetRange, logScale: false, showAvgBuy: true, collapsed: false, loading: false, error: null };
+      }
+      u.btcChart.range = targetRange;
+      u.btcChart.loading = true;
+      u.btcChart.error = null;
+    });
+    try {
+      await fetchBitcoinHistoricalPrices(targetRange, { forceRefresh });
+      if (seq !== btcHistoryReqSeq) return;
+      store.updateUi((u) => {
+        if (u.btcChart) {
+          u.btcChart.loading = false;
+          u.btcChart.error = null;
+        }
+      });
+    } catch (err) {
+      if (seq !== btcHistoryReqSeq) return;
+      store.updateUi((u) => {
+        if (u.btcChart) {
+          u.btcChart.loading = false;
+          u.btcChart.error = err?.message || 'Error al cargar el histórico de Bitcoin.';
+        }
+      });
+    }
   }
 
   // === Sincronización con Google Drive (PC y móvil) ===
@@ -973,6 +1008,9 @@ export function initPatrimonioApp(mountNode) {
         u.activeTab = tab;
         u.openDropdown = null;
       });
+      if (tab === 'bitcoin' && !store.getUi().btcChart?.collapsed) {
+        loadBitcoinHistory(store.getUi().btcChart?.range || '1Y');
+      }
       return;
     }
 
@@ -1353,6 +1391,54 @@ export function initPatrimonioApp(mountNode) {
     }
 
     // Bitcoin
+    if (action === 'set-btc-chart-pair') {
+      const pair = actionEl.getAttribute('data-pair') || 'BOTH';
+      store.updateUi((u) => {
+        if (!u.btcChart) u.btcChart = { pair: 'BOTH', range: '1Y', logScale: false, showAvgBuy: true, collapsed: false, loading: false, error: null };
+        u.btcChart.pair = pair;
+      });
+      return;
+    }
+
+    if (action === 'set-btc-chart-range') {
+      const range = actionEl.getAttribute('data-range') || '1Y';
+      loadBitcoinHistory(range);
+      return;
+    }
+
+    if (action === 'toggle-btc-chart-log') {
+      store.updateUi((u) => {
+        if (!u.btcChart) u.btcChart = { pair: 'BOTH', range: '1Y', logScale: false, showAvgBuy: true, collapsed: false, loading: false, error: null };
+        u.btcChart.logScale = !u.btcChart.logScale;
+      });
+      return;
+    }
+
+    if (action === 'toggle-btc-chart-avg') {
+      store.updateUi((u) => {
+        if (!u.btcChart) u.btcChart = { pair: 'BOTH', range: '1Y', logScale: false, showAvgBuy: true, collapsed: false, loading: false, error: null };
+        u.btcChart.showAvgBuy = !u.btcChart.showAvgBuy;
+      });
+      return;
+    }
+
+    if (action === 'refresh-btc-chart') {
+      loadBitcoinHistory(store.getUi().btcChart?.range || '1Y', { forceRefresh: true });
+      return;
+    }
+
+    if (action === 'toggle-btc-chart-collapse') {
+      const willExpand = Boolean(store.getUi().btcChart?.collapsed);
+      store.updateUi((u) => {
+        if (!u.btcChart) u.btcChart = { pair: 'BOTH', range: '1Y', logScale: false, showAvgBuy: true, collapsed: false, loading: false, error: null };
+        u.btcChart.collapsed = !u.btcChart.collapsed;
+      });
+      if (willExpand) {
+        loadBitcoinHistory(store.getUi().btcChart?.range || '1Y');
+      }
+      return;
+    }
+
     if (action === 'sort-btc-column') {
       const colKey = actionEl.getAttribute('data-col');
       const isTextCol = colKey === 'type' || colKey === 'date' || colKey === 'currency' || colKey === 'custody' || colKey === 'notes';
@@ -2418,6 +2504,7 @@ export function initPatrimonioApp(mountNode) {
       const ui = store.getUi();
       if (ui.activeTab === 'dashboard') mountDashboardCharts(mountNode, data, ui);
       else if (ui.activeTab === 'equities') mountEquitiesCharts(mountNode, data, ui);
+      else if (ui.activeTab === 'bitcoin') mountBitcoinCharts(mountNode, data, ui);
       else if (ui.activeTab === 'options') mountOptionsCharts(mountNode, data, ui);
       if (ui.openDropdown) adjustOpenDropdownPosition();
     });

@@ -676,3 +676,312 @@ export async function fetchOfficialBitcoinHourlyPrice() {
     if (timer) clearTimeout(timer);
   }
 }
+
+// === Histórico de cotización Bitcoin (BTC/USD y BTC/EUR) ===
+const BTC_HIST_MEM_CACHE = new Map();
+const BTC_HIST_LS_KEY = 'fm_btc_hist_cache_v1';
+
+export const BTC_HISTORY_RANGES = [
+  { id: '1M', label: '1M', days: 30, ttlMs: 5 * 60 * 1000 },
+  { id: '3M', label: '3M', days: 90, ttlMs: 15 * 60 * 1000 },
+  { id: '6M', label: '6M', days: 180, ttlMs: 15 * 60 * 1000 },
+  { id: 'YTD', label: 'YTD', days: null, ttlMs: 15 * 60 * 1000 },
+  { id: '1Y', label: '1A', days: 365, ttlMs: 15 * 60 * 1000 },
+  { id: '3Y', label: '3A', days: 1095, ttlMs: 60 * 60 * 1000 },
+  { id: '5Y', label: '5A', days: 1825, ttlMs: 60 * 60 * 1000 },
+  { id: 'MAX', label: 'MAX', days: null, ttlMs: 60 * 60 * 1000 }
+];
+
+function btcHistGetRangeDays(rangeId, nowMs = Date.now()) {
+  if (rangeId === 'YTD') {
+    const now = new Date(nowMs);
+    const jan1 = Date.UTC(now.getUTCFullYear(), 0, 1);
+    return Math.max(2, Math.ceil((nowMs - jan1) / 86400000) + 1);
+  }
+  const def = BTC_HISTORY_RANGES.find((r) => r.id === rangeId);
+  return def?.days || null;
+}
+
+function btcHistGetTtlMs(rangeId) {
+  const def = BTC_HISTORY_RANGES.find((r) => r.id === rangeId);
+  return def?.ttlMs || 15 * 60 * 1000;
+}
+
+function btcHistReadLsCache(rangeId) {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(BTC_HIST_LS_KEY);
+    if (!raw) return null;
+    const all = JSON.parse(raw);
+    return all && typeof all === 'object' ? all[rangeId] || null : null;
+  } catch {
+    return null;
+  }
+}
+
+function btcHistWriteLsCache(rangeId, payload) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    let all = {};
+    const raw = localStorage.getItem(BTC_HIST_LS_KEY);
+    if (raw) {
+      try { all = JSON.parse(raw) || {}; } catch { all = {}; }
+    }
+    // Guardar solo hasta 4 rangos recientes para no sobrecargar localStorage
+    all[rangeId] = payload;
+    const keys = Object.keys(all);
+    if (keys.length > 4) {
+      keys
+        .sort((a, b) => (all[a]?.fetchedAtMs || 0) - (all[b]?.fetchedAtMs || 0))
+        .slice(0, keys.length - 4)
+        .forEach((k) => { delete all[k]; });
+    }
+    localStorage.setItem(BTC_HIST_LS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignorar cuota de almacenamiento llena
+  }
+}
+
+export function getCachedBitcoinHistoricalPrices(rangeId = '1Y') {
+  const mem = BTC_HIST_MEM_CACHE.get(rangeId);
+  if (mem) return mem;
+  const ls = btcHistReadLsCache(rangeId);
+  if (ls) {
+    BTC_HIST_MEM_CACHE.set(rangeId, ls);
+    return ls;
+  }
+  return null;
+}
+
+function btcHistFetchWithTimeout(url, timeoutMs = 8000) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  return fetch(url, ctrl ? { signal: ctrl.signal } : undefined).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function btcHistComputeSeriesStats(points, key) {
+  const valid = points.filter((p) => Number.isFinite(p[key]) && p[key] > 0);
+  if (!valid.length) {
+    return { start: null, end: null, min: null, max: null, minDate: null, maxDate: null, changeAbs: null, changePct: null };
+  }
+  const start = valid[0][key];
+  const end = valid[valid.length - 1][key];
+  let minPt = valid[0];
+  let maxPt = valid[0];
+  for (let i = 1; i < valid.length; i++) {
+    if (valid[i][key] < minPt[key]) minPt = valid[i];
+    if (valid[i][key] > maxPt[key]) maxPt = valid[i];
+  }
+  const changeAbs = end - start;
+  const changePct = start > 0 ? (changeAbs / start) * 100 : 0;
+  return {
+    start,
+    end,
+    min: minPt[key],
+    max: maxPt[key],
+    minDate: minPt.date,
+    maxDate: maxPt.date,
+    changeAbs,
+    changePct
+  };
+}
+
+function btcHistMergePairSeries(usdEntries, eurEntries, intraday = false) {
+  const byBucket = new Map();
+  const bucketOf = (tsSec) => {
+    if (intraday) return String(Math.floor(tsSec / 21600) * 21600);
+    return new Date(tsSec * 1000).toISOString().slice(0, 10);
+  };
+
+  usdEntries.forEach((e) => {
+    if (!Number.isFinite(e.close) || e.close <= 0) return;
+    const key = bucketOf(e.ts);
+    const cur = byBucket.get(key) || { ts: e.ts, date: new Date(e.ts * 1000).toISOString().slice(0, 10), usd: null, eur: null };
+    cur.ts = Math.max(cur.ts, e.ts);
+    cur.usd = Number(e.close.toFixed(2));
+    if (Number.isFinite(e.high) && e.high > 0) cur.highUsd = Number(e.high.toFixed(2));
+    if (Number.isFinite(e.low) && e.low > 0) cur.lowUsd = Number(e.low.toFixed(2));
+    byBucket.set(key, cur);
+  });
+
+  eurEntries.forEach((e) => {
+    if (!Number.isFinite(e.close) || e.close <= 0) return;
+    const key = bucketOf(e.ts);
+    const cur = byBucket.get(key) || { ts: e.ts, date: new Date(e.ts * 1000).toISOString().slice(0, 10), usd: null, eur: null };
+    cur.ts = Math.max(cur.ts, e.ts);
+    cur.eur = Number(e.close.toFixed(2));
+    if (Number.isFinite(e.high) && e.high > 0) cur.highEur = Number(e.high.toFixed(2));
+    if (Number.isFinite(e.low) && e.low > 0) cur.lowEur = Number(e.low.toFixed(2));
+    byBucket.set(key, cur);
+  });
+
+  const sorted = Array.from(byBucket.values())
+    .filter((p) => (p.usd && p.usd > 0) || (p.eur && p.eur > 0))
+    .sort((a, b) => a.ts - b.ts);
+
+  // Relleno ligero de huecos puntuales si un par faltase en una vela intermedia
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].usd === null && sorted[i - 1].usd !== null) sorted[i].usd = sorted[i - 1].usd;
+    if (sorted[i].eur === null && sorted[i - 1].eur !== null) sorted[i].eur = sorted[i - 1].eur;
+  }
+
+  return sorted;
+}
+
+async function btcHistFetchKraken(rangeId) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const days = btcHistGetRangeDays(rangeId);
+  const isMax = rangeId === 'MAX' || !days;
+  const intraday = rangeId === '1M';
+  // Kraken devuelve hasta 720 velas por petición: 4h para 1M, diario hasta 1A/YTD, semanal para 3A/5A/MAX (desde 2013)
+  const interval = intraday ? 240 : isMax || days > 700 ? 10080 : 1440;
+  const minTs = isMax ? 0 : nowSec - days * 86400;
+
+  const fetchPair = async (pair) => {
+    const url = `https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${interval}`;
+    const res = await btcHistFetchWithTimeout(url, 8000);
+    if (!res.ok) throw new Error(`Kraken ${pair} HTTP ${res.status}`);
+    const json = await res.json();
+    if (Array.isArray(json?.error) && json.error.length) {
+      throw new Error(`Kraken ${pair}: ${json.error.join(', ')}`);
+    }
+    const result = json?.result || {};
+    const dataKey = Object.keys(result).find((k) => k !== 'last');
+    const rows = dataKey && Array.isArray(result[dataKey]) ? result[dataKey] : [];
+    return rows
+      .map((c) => ({
+        ts: Number(c[0]),
+        open: Number(c[1]),
+        high: Number(c[2]),
+        low: Number(c[3]),
+        close: Number(c[4])
+      }))
+      .filter((c) => Number.isFinite(c.ts) && c.ts >= minTs && Number.isFinite(c.close) && c.close > 0);
+  };
+
+  const [usdEntries, eurEntries] = await Promise.all([fetchPair('XXBTZUSD'), fetchPair('XXBTZEUR')]);
+  const points = btcHistMergePairSeries(usdEntries, eurEntries, intraday);
+  if (points.length < 2) throw new Error('Kraken devolvió insuficientes velas');
+  const freqLabel = intraday ? '4h' : interval === 10080 ? 'Semanal' : 'Diario';
+  return { points, intraday, source: `Kraken (${freqLabel})` };
+}
+
+async function btcHistFetchBinance(rangeId) {
+  const days = btcHistGetRangeDays(rangeId);
+  const isMax = rangeId === 'MAX' || !days;
+  const intraday = rangeId === '1M';
+  const useWeekly = isMax || days > 950;
+  const interval = intraday ? '4h' : useWeekly ? '1w' : '1d';
+  const limit = intraday
+    ? 185
+    : useWeekly
+    ? isMax
+      ? 1000
+      : Math.min(1000, Math.ceil(days / 7) + 2)
+    : Math.min(1000, Math.max(10, days + 1));
+
+  const fetchPair = async (symbol) => {
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+    const res = await btcHistFetchWithTimeout(url, 8000);
+    if (!res.ok) throw new Error(`Binance ${symbol} HTTP ${res.status}`);
+    const rows = await res.json();
+    if (!Array.isArray(rows) || !rows.length) throw new Error(`Binance ${symbol} sin velas`);
+    return rows
+      .map((c) => ({
+        ts: Math.floor(Number(c[0]) / 1000),
+        open: Number(c[1]),
+        high: Number(c[2]),
+        low: Number(c[3]),
+        close: Number(c[4])
+      }))
+      .filter((c) => Number.isFinite(c.ts) && Number.isFinite(c.close) && c.close > 0);
+  };
+
+  const [usdEntries, eurEntries] = await Promise.all([fetchPair('BTCUSDT'), fetchPair('BTCEUR')]);
+  const points = btcHistMergePairSeries(usdEntries, eurEntries, intraday);
+  if (points.length < 2) throw new Error('Binance devolvió insuficientes velas');
+  const freqLabel = intraday ? '4h' : useWeekly ? 'Semanal' : 'Diario';
+  return { points, intraday, source: `Binance (${freqLabel})` };
+}
+
+async function btcHistFetchCoinbaseRecent(rangeId) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const days = btcHistGetRangeDays(rangeId);
+  if (!days || days > 290) throw new Error('Coinbase directo limitado a <= 290 días');
+  const intraday = rangeId === '1M';
+  const granularity = intraday ? 21600 : 86400;
+  const minTs = nowSec - days * 86400;
+
+  const fetchPair = async (productId) => {
+    const url = `https://api.exchange.coinbase.com/products/${productId}/candles?granularity=${granularity}`;
+    const res = await btcHistFetchWithTimeout(url, 8000);
+    if (!res.ok) throw new Error(`Coinbase ${productId} HTTP ${res.status}`);
+    const json = await res.json();
+    if (!Array.isArray(json)) throw new Error(`Coinbase ${productId} formato inválido`);
+    return json
+      .map((c) => ({
+        ts: Number(c[0]),
+        low: Number(c[1]),
+        high: Number(c[2]),
+        open: Number(c[3]),
+        close: Number(c[4])
+      }))
+      .filter((c) => Number.isFinite(c.ts) && c.ts >= minTs && Number.isFinite(c.close) && c.close > 0);
+  };
+
+  const [usdEntries, eurEntries] = await Promise.all([fetchPair('BTC-USD'), fetchPair('BTC-EUR')]);
+  const points = btcHistMergePairSeries(usdEntries, eurEntries, intraday);
+  if (points.length < 2) throw new Error('Coinbase devolvió insuficientes velas');
+  return { points, intraday, source: intraday ? 'Coinbase Exchange (6h)' : 'Coinbase Exchange (Diario)' };
+}
+
+/**
+ * Obtiene el histórico de cotización de Bitcoin en USD y EUR para el rango solicitado,
+ * con caché en memoria + localStorage y respaldo automático entre Kraken, Binance y Coinbase.
+ */
+export async function fetchBitcoinHistoricalPrices(rangeId = '1Y', { forceRefresh = false } = {}) {
+  const validRange = BTC_HISTORY_RANGES.some((r) => r.id === rangeId) ? rangeId : '1Y';
+  const cached = getCachedBitcoinHistoricalPrices(validRange);
+  const ttlMs = btcHistGetTtlMs(validRange);
+
+  if (!forceRefresh && cached && Date.now() - (cached.fetchedAtMs || 0) < ttlMs && Array.isArray(cached.points) && cached.points.length >= 2) {
+    return cached;
+  }
+
+  const providers = [btcHistFetchKraken, btcHistFetchBinance, btcHistFetchCoinbaseRecent];
+
+  let lastErr = null;
+  for (const fn of providers) {
+    try {
+      const res = await fn(validRange);
+      const payload = {
+        range: validRange,
+        intraday: Boolean(res.intraday),
+        source: res.source,
+        fetchedAtMs: Date.now(),
+        fetchedAtIso: new Date().toISOString(),
+        points: res.points,
+        stats: {
+          usd: btcHistComputeSeriesStats(res.points, 'usd'),
+          eur: btcHistComputeSeriesStats(res.points, 'eur')
+        }
+      };
+      BTC_HIST_MEM_CACHE.set(validRange, payload);
+      btcHistWriteLsCache(validRange, payload);
+      return payload;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (cached && Array.isArray(cached.points) && cached.points.length >= 2) {
+    return { ...cached, stale: true };
+  }
+
+  throw new Error(
+    `No se pudo cargar el histórico de BTC/USD y BTC/EUR (${lastErr?.message || 'sin conexión a fuentes públicas'}).`
+  );
+}
+

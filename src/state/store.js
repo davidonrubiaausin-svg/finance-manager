@@ -196,6 +196,15 @@ export function createStore() {
     eqSearch: '',
     eqSort: { key: 'marketValue', dir: 'desc' },
     btcSort: { key: 'date', dir: 'asc' },
+    btcChart: {
+      pair: 'BOTH', // 'BOTH' | 'USD' | 'EUR'
+      range: '1Y', // '1M' | '3M' | '6M' | 'YTD' | '1Y' | '3Y' | '5Y' | 'MAX'
+      logScale: false,
+      showAvgBuy: true,
+      collapsed: false,
+      loading: false,
+      error: null
+    },
     liqSort: { key: 'valueEur', dir: 'desc' },
     optSort: { key: null, dir: 'asc' },
     divSort: { key: null, dir: 'asc' },

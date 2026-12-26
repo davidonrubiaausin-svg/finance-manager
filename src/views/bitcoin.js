@@ -6,7 +6,8 @@ import {
   formatDateEU
 } from '../core/formatters.js';
 import { computeGlobalPortfolio } from '../core/quant.js';
-import { escapeAttr } from '../components/charts.js';
+import { BTC_HISTORY_RANGES, getCachedBitcoinHistoricalPrices } from '../core/marketQuotes.js';
+import { escapeAttr, mountBitcoinHistoryChart } from '../components/charts.js';
 
 const BTC_SORT_COLS = [
   { key: 'type', label: 'Tipo', num: false },
@@ -127,6 +128,40 @@ export function renderBitcoinView(data, ui = {}) {
 
   const sortedTxs = sortBtcTransactions(btc.transactions, btcSort, btc.spotEur, fx);
 
+  const chartUi = ui.btcChart || {
+    pair: 'BOTH',
+    range: '1Y',
+    logScale: false,
+    showAvgBuy: true,
+    collapsed: false,
+    loading: false,
+    error: null
+  };
+  const chartPair = chartUi.pair === 'USD' || chartUi.pair === 'EUR' ? chartUi.pair : 'BOTH';
+  const chartRange = chartUi.range || '1Y';
+  const chartPayload = getCachedBitcoinHistoricalPrices(chartRange);
+  const usdStats = chartPayload?.stats?.usd || null;
+  const eurStats = chartPayload?.stats?.eur || null;
+
+  const renderPairStatPill = (label, color, stats, currency) => {
+    if (!stats || !Number.isFinite(stats.end)) return '';
+    const pctColor = stats.changePct >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+    return `
+      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+        <div class="flex items-center gap-2">
+          <span style="width:9px;height:9px;border-radius:999px;background:${color};display:inline-block;flex-shrink:0"></span>
+          <span class="font-semibold">${label}</span>
+          <strong class="tabular-nums">${formatCurrencyEU(stats.end, currency, 2)}</strong>
+          <span class="tabular-nums font-semibold" style="color:${pctColor}">${formatPctEU(stats.changePct, 2, false, true)}</span>
+        </div>
+        <div class="tabular-nums" style="color:var(--ag-text-muted)">
+          Mín: <strong style="color:var(--ag-text)">${formatCurrencyEU(stats.min, currency, 0)}</strong>
+          · Máx: <strong style="color:var(--ag-text)">${formatCurrencyEU(stats.max, currency, 0)}</strong>
+        </div>
+      </div>
+    `;
+  };
+
   return `
     <div class="space-y-5">
       <!-- KPIs Bitcoin -->
@@ -179,6 +214,136 @@ export function renderBitcoinView(data, ui = {}) {
             <span style="color:var(--ag-text-muted)">Realizado: ${formatCurrencyEU(btc.realizedPnlDisplay, cur, 0, true)}</span>
           </div>
         </div>
+      </div>
+
+      <!-- Gráfico de Cotización Histórica BTC/USD y BTC/EUR -->
+      <div class="ag-card">
+        <div class="flex flex-wrap items-start justify-between gap-3 ${chartUi.collapsed ? '' : 'mb-3'}">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-base font-semibold m-0">Cotización Histórica de Bitcoin (BTC/USD y BTC/EUR)</h2>
+              ${
+                chartPayload?.source
+                  ? `<span class="ag-badge ag-badge-neutral">${chartPayload.source}${chartPayload.stale ? ' · caché' : ''}</span>`
+                  : ''
+              }
+            </div>
+            <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+              Evolución histórica oficial en dólares y euros · Pasa el cursor o toca la gráfica para inspeccionar precios y tipo de cambio implícito
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${
+              !chartUi.collapsed
+                ? `
+                  <div class="ag-seg-group" role="group" aria-label="Selector de par Bitcoin">
+                    <button type="button" class="ag-seg-btn ${chartPair === 'BOTH' ? 'active' : ''}" data-action="set-btc-chart-pair" data-pair="BOTH">Ambos</button>
+                    <button type="button" class="ag-seg-btn ${chartPair === 'USD' ? 'active' : ''}" data-action="set-btc-chart-pair" data-pair="USD">BTC / USD</button>
+                    <button type="button" class="ag-seg-btn ${chartPair === 'EUR' ? 'active' : ''}" data-action="set-btc-chart-pair" data-pair="EUR">BTC / EUR</button>
+                  </div>
+                  <button
+                    type="button"
+                    class="ag-btn py-1 px-2.5 text-xs ${chartUi.logScale ? 'ag-btn-primary' : ''}"
+                    data-action="toggle-btc-chart-log"
+                    title="Alternar entre escala lineal y escala logarítmica"
+                  >Log</button>
+                  ${
+                    btc.avgBuyPriceEur > 0
+                      ? `<button
+                          type="button"
+                          class="ag-btn py-1 px-2.5 text-xs ${chartUi.showAvgBuy ? 'ag-btn-primary' : ''}"
+                          data-action="toggle-btc-chart-avg"
+                          title="Mostrar u ocultar línea de tu precio medio de compra"
+                        >Precio medio</button>`
+                      : ''
+                  }
+                  <button
+                    type="button"
+                    class="ag-btn py-1 px-2.5 text-xs"
+                    data-action="refresh-btc-chart"
+                    ${chartUi.loading ? 'disabled' : ''}
+                    title="Actualizar datos históricos de BTC/USD y BTC/EUR"
+                  >${chartUi.loading ? 'Cargando…' : '↻'}</button>
+                `
+                : ''
+            }
+            <button
+              type="button"
+              class="ag-btn py-1 px-2.5 text-xs shrink-0"
+              data-action="toggle-btc-chart-collapse"
+              aria-expanded="${chartUi.collapsed ? 'false' : 'true'}"
+              title="${chartUi.collapsed ? 'Expandir gráfico histórico' : 'Contraer gráfico histórico'}"
+            >
+              <span>${chartUi.collapsed ? '▾ Expandir' : '▴ Contraer'}</span>
+            </button>
+          </div>
+        </div>
+
+        ${
+          chartUi.collapsed
+            ? ''
+            : `
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div class="ag-seg-group flex-wrap" role="group" aria-label="Rango temporal Bitcoin">
+                  ${BTC_HISTORY_RANGES.map(
+                    (r) => `
+                      <button
+                        type="button"
+                        class="ag-seg-btn ${chartRange === r.id ? 'active' : ''}"
+                        data-action="set-btc-chart-range"
+                        data-range="${r.id}"
+                      >${r.label}</button>
+                    `
+                  ).join('')}
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs" style="color:var(--ag-text-muted)">
+                  ${
+                    chartPair === 'BOTH' || chartPair === 'USD'
+                      ? `<span class="inline-flex items-center gap-1.5"><span style="width:9px;height:9px;border-radius:999px;background:#f59e0b;display:inline-block"></span>BTC / USD</span>`
+                      : ''
+                  }
+                  ${
+                    chartPair === 'BOTH' || chartPair === 'EUR'
+                      ? `<span class="inline-flex items-center gap-1.5"><span style="width:9px;height:9px;border-radius:999px;background:#2b8ff3;display:inline-block"></span>BTC / EUR</span>`
+                      : ''
+                  }
+                  ${
+                    chartUi.showAvgBuy && btc.avgBuyPriceEur > 0
+                      ? `<span class="inline-flex items-center gap-1.5"><span style="width:12px;height:0;border-top:2px dashed #22c58b;display:inline-block"></span>Precio medio</span>`
+                      : ''
+                  }
+                </div>
+              </div>
+
+              ${
+                chartPayload && (usdStats || eurStats)
+                  ? `
+                    <div class="grid grid-cols-1 ${chartPair === 'BOTH' ? 'lg:grid-cols-2' : ''} gap-2 mb-3">
+                      ${chartPair === 'BOTH' || chartPair === 'USD' ? renderPairStatPill('BTC / USD', '#f59e0b', usdStats, 'USD') : ''}
+                      ${chartPair === 'BOTH' || chartPair === 'EUR' ? renderPairStatPill('BTC / EUR', '#2b8ff3', eurStats, 'EUR') : ''}
+                    </div>
+                  `
+                  : ''
+              }
+
+              ${
+                chartUi.error && !chartPayload
+                  ? `
+                    <div class="py-10 text-center space-y-2">
+                      <div class="text-xs" style="color:var(--ag-negative)">${chartUi.error}</div>
+                      <button type="button" class="ag-btn text-xs" data-action="refresh-btc-chart">Reintentar carga</button>
+                    </div>
+                  `
+                  : chartUi.loading && !chartPayload
+                  ? `
+                    <div class="py-12 text-center text-xs" style="color:var(--ag-text-muted)">
+                      Cargando cotización histórica de BTC/USD y BTC/EUR (${chartRange})…
+                    </div>
+                  `
+                  : `<div id="btc-history-chart" class="w-full" style="min-height:300px"></div>`
+              }
+            `
+        }
       </div>
 
       <!-- Libro de Operaciones BTC (Ancho completo · sin tarjeta Distribución por custodia) -->
@@ -266,4 +431,34 @@ export function renderBitcoinView(data, ui = {}) {
       </div>
     </div>
   `;
+}
+
+export function mountBitcoinCharts(rootNode, data, ui = {}) {
+  const chartEl = rootNode?.querySelector('#btc-history-chart');
+  if (!chartEl) return;
+
+  const chartUi = ui.btcChart || {};
+  if (chartUi.collapsed) return;
+
+  const range = chartUi.range || '1Y';
+  const payload = getCachedBitcoinHistoricalPrices(range);
+  if (!payload || !Array.isArray(payload.points) || payload.points.length < 2) return;
+
+  const fx = Number(data?.meta?.usdToEur) || 0.92421;
+  const gp = computeGlobalPortfolio(data);
+  const btc = gp.bitcoin;
+
+  mountBitcoinHistoryChart(
+    chartEl,
+    payload,
+    {
+      pair: chartUi.pair || 'BOTH',
+      logScale: Boolean(chartUi.logScale),
+      showAvgBuy: chartUi.showAvgBuy !== false,
+      avgBuyEur: btc.avgBuyPriceEur,
+      avgBuyUsd: btc.avgBuyPriceEur > 0 ? btc.avgBuyPriceEur / fx : 0,
+      transactions: btc.transactions
+    },
+    rootNode
+  );
 }
