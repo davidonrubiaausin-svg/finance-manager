@@ -429,17 +429,6 @@ export function renderDashboardView(data, ui) {
             <span>📥</span>
             <span>Track cambios (.xlsx)</span>
           </button>
-          <button
-            type="button"
-            class="ag-btn py-1 px-2.5 text-xs"
-            data-action="export-movements-xlsx"
-            data-scope="ALL"
-            title="Descargar Excel (.xlsx) con el histórico detallado de movimientos de Acciones, Bitcoin y Liquidez"
-            style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
-          >
-            <span>📥</span>
-            <span>Histórico mov. (.xlsx)</span>
-          </button>
         </div>
       </div>
 

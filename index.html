@@ -9805,17 +9805,6 @@ function renderDashboardView(data, ui) {
             <span>📥</span>
             <span>Track cambios (.xlsx)</span>
           </button>
-          <button
-            type="button"
-            class="ag-btn py-1 px-2.5 text-xs"
-            data-action="export-movements-xlsx"
-            data-scope="ALL"
-            title="Descargar Excel (.xlsx) con el histórico detallado de movimientos de Acciones, Bitcoin y Liquidez"
-            style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
-          >
-            <span>📥</span>
-            <span>Histórico mov. (.xlsx)</span>
-          </button>
         </div>
       </div>
 
@@ -13083,7 +13072,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.27.2';
+const APP_BUILD_VERSION = '2026.12.27.3';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
