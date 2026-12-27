@@ -3441,6 +3441,9 @@ function syncTodayWealthSnapshot(data, refDateIso = null) {
   const gp = computeGlobalPortfolio(data);
   const roundedTotal = Math.round((Number(gp.netWorthEur) || 0) * 100) / 100;
 
+  // Registrar siempre la instantánea diaria de efectivo + % s/ cartera (sin tope 2027)
+  syncTodayCashSnapshot(data, todayIso, gp);
+
   if (todayIso < BENCHMARK_START_FLOOR) {
     if (data.meta) {
       data.meta.pre2027RefWorth = { date: todayIso, totalEur: roundedTotal };
@@ -3798,6 +3801,505 @@ function computePortfolioWealthEvolutionSeries(data = {}, range = 'ALL', refDate
     lastTotalDisplay: lastPt.totalDisplay || 0,
     totalDeltaDisplay: lastPt.cumDeltaDisplay || 0,
     totalDeltaPct: lastPt.cumDeltaPct || 0
+  };
+}
+
+/**
+ * Registra o actualiza la instantánea diaria de efectivo (Liquidez Total, Inversión, Personal)
+ * junto con el Patrimonio Neto Total y Capital de Inversión (EUR) sin restricción de fecha 2027.
+ */
+function syncTodayCashSnapshot(data, refDateIso = null, precomputedGp = null) {
+  if (!data) return null;
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const gp = precomputedGp || computeGlobalPortfolio(data);
+
+  if (!Array.isArray(data.cashHistory)) data.cashHistory = [];
+
+  const totalCashEur = Math.round((Number(gp.liquidity?.totalEur) || 0) * 100) / 100;
+  const investedCashEur = Math.round((Number(gp.liquidity?.investedCashEur) || 0) * 100) / 100;
+  const personalCashEur = Math.round((Number(gp.liquidity?.personalCashEur) || 0) * 100) / 100;
+  const portfolioEur = Math.round((Number(gp.netWorthEur) || 0) * 100) / 100;
+  const investmentCapitalEur = Math.round((Number(gp.investmentCapitalEur) || 0) * 100) / 100;
+  const eurCashEur = Math.round((Number(gp.liquidity?.byCurrencyEur?.EUR) || 0) * 100) / 100;
+  const usdCashEur = Math.round((Number(gp.liquidity?.byCurrencyEur?.USD) || 0) * 100) / 100;
+
+  const idx = data.cashHistory.findIndex((p) => p && p.date === todayIso);
+  const existingNote = idx >= 0 && data.cashHistory[idx]?.note ? String(data.cashHistory[idx].note) : '';
+  const snap = {
+    date: todayIso,
+    totalCashEur,
+    investedCashEur,
+    personalCashEur,
+    portfolioEur,
+    investmentCapitalEur,
+    eurCashEur,
+    usdCashEur,
+    source: 'AUTO',
+    ...(existingNote ? { note: existingNote } : {})
+  };
+
+  if (idx >= 0) {
+    data.cashHistory[idx] = { ...data.cashHistory[idx], ...snap, manual: false };
+  } else {
+    data.cashHistory.push(snap);
+    data.cashHistory.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  }
+  return snap;
+}
+
+/**
+ * Inserta o actualiza manualmente un punto histórico de efectivo (y opcionalmente patrimonio total) en cashHistory.
+ */
+function upsertManualCashHistoryPoint(
+  data,
+  { date, totalCashEur, portfolioEur = null, note = '' } = {}
+) {
+  if (!data || !date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) return null;
+  if (!Array.isArray(data.cashHistory)) data.cashHistory = [];
+
+  const cleanCash = Math.max(0, Math.round((Number(totalCashEur) || 0) * 100) / 100);
+  const cleanPort =
+    portfolioEur !== null && portfolioEur !== undefined && portfolioEur !== '' && Number.isFinite(Number(portfolioEur)) && Number(portfolioEur) > 0
+      ? Math.round(Number(portfolioEur) * 100) / 100
+      : null;
+  const cleanNote = String(note || '').trim();
+
+  const entry = {
+    date: String(date),
+    totalCashEur: cleanCash,
+    investedCashEur: cleanCash,
+    personalCashEur: 0,
+    portfolioEur: cleanPort,
+    investmentCapitalEur: cleanPort,
+    manual: true,
+    source: 'MANUAL',
+    ...(cleanNote ? { note: cleanNote } : {})
+  };
+
+  const idx = data.cashHistory.findIndex((p) => p && p.date === entry.date);
+  if (idx >= 0) {
+    data.cashHistory[idx] = { ...data.cashHistory[idx], ...entry };
+  } else {
+    data.cashHistory.push(entry);
+    data.cashHistory.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  }
+  return entry;
+}
+
+/**
+ * Elimina un punto concreto de cashHistory por fecha.
+ */
+function deleteCashHistoryPoint(data, date) {
+  if (!data || !Array.isArray(data.cashHistory) || !date) return false;
+  const before = data.cashHistory.length;
+  data.cashHistory = data.cashHistory.filter((p) => p && p.date !== date);
+  return data.cashHistory.length !== before;
+}
+
+function shiftIsoDateDays(isoDate, deltaDays) {
+  const [y, m, d] = String(isoDate).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Construye la serie histórica completa de evolución del efectivo y su porcentaje sobre la cartera
+ * "desde que se tiene registro", combinando:
+ * 1) Instantáneas diarias persistidas en data.cashHistory (automáticas y manuales)
+ * 2) Instantáneas históricas en data.wealthHistory (con liquidityEur)
+ * 3) Reconstrucción retroactiva desde data.wealthEvents de liquidez anteriores al primer corte guardado
+ * 4) Valor en vivo actual para el día de hoy
+ */
+function computeCashEvolutionSeries(data = {}, options = {}) {
+  const todayIso = options.refDateIso || getCurrentSpainDateIso();
+  const range = String(options.range || 'ALL').toUpperCase();
+  const scope = String(options.scope || 'TOTAL').toUpperCase() === 'INVESTED' ? 'INVESTED' : 'TOTAL';
+  const displayCurrency = data.meta?.displayCurrency || 'EUR';
+  const usdToEur = Number(data.meta?.usdToEur) || 0.92421;
+
+  const gp = computeGlobalPortfolio(data);
+  const liveTotalCashEur = Math.max(0, Number(gp.liquidity?.totalEur) || 0);
+  const liveInvestedCashEur = Math.max(0, Number(gp.liquidity?.investedCashEur) || 0);
+  const livePersonalCashEur = Math.max(0, Number(gp.liquidity?.personalCashEur) || 0);
+  const livePortfolioEur = Math.max(0, Number(gp.netWorthEur) || 0);
+  const liveInvCapEur = Math.max(0, Number(gp.investmentCapitalEur) || 0);
+  const liveEurCashEur = Math.max(0, Number(gp.liquidity?.byCurrencyEur?.EUR) || 0);
+  const liveUsdCashEur = Math.max(0, Number(gp.liquidity?.byCurrencyEur?.USD) || 0);
+
+  // Recoger eventos de liquidez para adjuntarlos al tooltip y reconstruir fechas previas
+  const liquidityEvents = (Array.isArray(data.wealthEvents) ? data.wealthEvents : [])
+    .filter(
+      (ev) =>
+        ev &&
+        ev.date &&
+        /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date)) &&
+        ev.date <= todayIso &&
+        (/^Liquidez/i.test(String(ev.source || '')) || ev.type === 'CASH_IN' || ev.type === 'CASH_OUT')
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const eventsByDate = new Map();
+  liquidityEvents.forEach((ev) => {
+    if (!eventsByDate.has(ev.date)) eventsByDate.set(ev.date, []);
+    eventsByDate.get(ev.date).push(ev);
+  });
+
+  const pointMap = new Map();
+
+  // 1) Cargar data.wealthHistory con liquidityEur como base histórica
+  const wHist = (Array.isArray(data.wealthHistory) ? data.wealthHistory : [])
+    .filter((p) => p && p.date && p.date <= todayIso && Number.isFinite(Number(p.liquidityEur)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  wHist.forEach((p) => {
+    const cEur = Math.max(0, Number(p.liquidityEur) || 0);
+    const pEur = Number.isFinite(Number(p.totalEur)) && Number(p.totalEur) > 0 ? Number(p.totalEur) : null;
+    pointMap.set(p.date, {
+      date: p.date,
+      totalCashEur: cEur,
+      investedCashEur: cEur,
+      personalCashEur: 0,
+      portfolioEur: pEur,
+      investmentCapitalEur: pEur,
+      eurCashEur: null,
+      usdCashEur: null,
+      manual: false,
+      reconstructed: false,
+      note: ''
+    });
+  });
+
+  // 2) Sobrescribir / enriquecer con data.cashHistory (tiene prioridad y desglose inversión/personal)
+  const cHist = (Array.isArray(data.cashHistory) ? data.cashHistory : [])
+    .filter((p) => p && p.date && p.date <= todayIso && Number.isFinite(Number(p.totalCashEur)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  cHist.forEach((p) => {
+    const existing = pointMap.get(p.date);
+    const totalCashEur = Math.max(0, Number(p.totalCashEur) || 0);
+    const hasSplit = Number.isFinite(Number(p.investedCashEur)) && Number.isFinite(Number(p.personalCashEur));
+    const investedCashEur = hasSplit ? Math.max(0, Number(p.investedCashEur)) : totalCashEur;
+    const personalCashEur = hasSplit ? Math.max(0, Number(p.personalCashEur)) : 0;
+    const portfolioEur =
+      Number.isFinite(Number(p.portfolioEur)) && Number(p.portfolioEur) > 0
+        ? Number(p.portfolioEur)
+        : existing?.portfolioEur ?? null;
+    const investmentCapitalEur =
+      Number.isFinite(Number(p.investmentCapitalEur)) && Number(p.investmentCapitalEur) > 0
+        ? Number(p.investmentCapitalEur)
+        : portfolioEur;
+
+    pointMap.set(p.date, {
+      date: p.date,
+      totalCashEur,
+      investedCashEur,
+      personalCashEur,
+      portfolioEur,
+      investmentCapitalEur,
+      eurCashEur: Number.isFinite(Number(p.eurCashEur)) ? Number(p.eurCashEur) : null,
+      usdCashEur: Number.isFinite(Number(p.usdCashEur)) ? Number(p.usdCashEur) : null,
+      manual: Boolean(p.manual),
+      reconstructed: false,
+      note: String(p.note || '').trim()
+    });
+  });
+
+  // 3) Asegurar el punto en vivo de hoy
+  const existingToday = pointMap.get(todayIso);
+  pointMap.set(todayIso, {
+    date: todayIso,
+    totalCashEur: liveTotalCashEur,
+    investedCashEur: liveInvestedCashEur,
+    personalCashEur: livePersonalCashEur,
+    portfolioEur: livePortfolioEur,
+    investmentCapitalEur: liveInvCapEur,
+    eurCashEur: liveEurCashEur,
+    usdCashEur: liveUsdCashEur,
+    manual: false,
+    reconstructed: false,
+    isToday: true,
+    note: existingToday?.note || ''
+  });
+
+  // 4) Reconstrucción retroactiva desde wealthEvents anteriores al primer corte guardado
+  const recordedDates = Array.from(pointMap.keys()).sort();
+  const earliestRecordedDate = recordedDates[0] || todayIso;
+  const anchor = pointMap.get(earliestRecordedDate);
+
+  const priorEventDates = Array.from(eventsByDate.keys())
+    .filter((d) => d < earliestRecordedDate)
+    .sort()
+    .reverse();
+
+  if (priorEventDates.length > 0 && anchor) {
+    let runningCash = anchor.totalCashEur;
+    let runningPort = anchor.portfolioEur !== null ? anchor.portfolioEur : livePortfolioEur;
+    let earliestNetDelta = 0;
+
+    priorEventDates.forEach((d, idx) => {
+      const dayEvs = eventsByDate.get(d) || [];
+      const dayNetDelta = dayEvs.reduce((acc, ev) => acc + (Number(ev.deltaEur) || 0), 0);
+      if (idx === priorEventDates.length - 1) earliestNetDelta = dayNetDelta;
+
+      pointMap.set(d, {
+        date: d,
+        totalCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+        investedCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+        personalCashEur: 0,
+        portfolioEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+        investmentCapitalEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+        eurCashEur: null,
+        usdCashEur: null,
+        manual: false,
+        reconstructed: true,
+        note: ''
+      });
+
+      runningCash = Math.max(0, runningCash - dayNetDelta);
+      runningPort = Math.max(runningCash, runningPort - dayNetDelta);
+    });
+
+    if (Math.abs(earliestNetDelta) > 0.01) {
+      const firstEvDate = priorEventDates[priorEventDates.length - 1];
+      const baseDate = shiftIsoDateDays(firstEvDate, -1);
+      if (!pointMap.has(baseDate)) {
+        pointMap.set(baseDate, {
+          date: baseDate,
+          totalCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+          investedCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+          personalCashEur: 0,
+          portfolioEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+          investmentCapitalEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+          eurCashEur: null,
+          usdCashEur: null,
+          manual: false,
+          reconstructed: true,
+          note: 'Saldo previo reconstruido'
+        });
+      }
+    }
+  }
+
+  let rawTimeline = Array.from(pointMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  // Rellenar portfolioEur si algún punto manual no lo especificó (interpolación lineal o vecino más cercano)
+  rawTimeline.forEach((pt, idx) => {
+    if (pt.portfolioEur !== null && pt.portfolioEur > 0) {
+      pt.portfolioEstimated = false;
+      return;
+    }
+    let prevValid = null;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (rawTimeline[i].portfolioEur !== null && rawTimeline[i].portfolioEur > 0) {
+        prevValid = rawTimeline[i];
+        break;
+      }
+    }
+    let nextValid = null;
+    for (let i = idx + 1; i < rawTimeline.length; i++) {
+      if (rawTimeline[i].portfolioEur !== null && rawTimeline[i].portfolioEur > 0) {
+        nextValid = rawTimeline[i];
+        break;
+      }
+    }
+    let est = livePortfolioEur;
+    if (prevValid && nextValid) {
+      const t0 = isoDateToUtcDayNum(prevValid.date);
+      const t1 = isoDateToUtcDayNum(nextValid.date);
+      const tx = isoDateToUtcDayNum(pt.date);
+      const alpha = t1 > t0 ? (tx - t0) / (t1 - t0) : 0.5;
+      est = prevValid.portfolioEur + (nextValid.portfolioEur - prevValid.portfolioEur) * alpha;
+    } else if (nextValid) {
+      est = nextValid.portfolioEur;
+    } else if (prevValid) {
+      est = prevValid.portfolioEur;
+    }
+    pt.portfolioEur = Math.max(pt.totalCashEur, Math.round(est * 100) / 100);
+    pt.investmentCapitalEur = pt.portfolioEur;
+    pt.portfolioEstimated = true;
+  });
+
+  // Aplicar filtro de rango temporal
+  let sliced = rawTimeline;
+  if (rawTimeline.length > 1 && range !== 'ALL') {
+    const endIso = rawTimeline[rawTimeline.length - 1].date;
+    const [ey, em, ed] = endIso.split('-').map(Number);
+    const endObj = new Date(Date.UTC(ey, em - 1, ed));
+    let cutoffIso = rawTimeline[0].date;
+
+    if (range === '1M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 1);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '3M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 3);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '6M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 6);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === 'YTD') {
+      cutoffIso = `${ey}-01-01`;
+    } else if (range === '1A') {
+      const d = new Date(endObj);
+      d.setUTCFullYear(d.getUTCFullYear() - 1);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '3A') {
+      const d = new Date(endObj);
+      d.setUTCFullYear(d.getUTCFullYear() - 3);
+      cutoffIso = d.toISOString().slice(0, 10);
+    }
+
+    const filtered = rawTimeline.filter((p) => p.date >= cutoffIso);
+    if (filtered.length >= 1) sliced = filtered;
+  }
+
+  // Construir puntos finales con métricas derivadas
+  let reconstructedCount = 0;
+  let manualCount = 0;
+
+  const firstCashEur = sliced.length
+    ? (scope === 'INVESTED' ? sliced[0].investedCashEur : sliced[0].totalCashEur)
+    : 0;
+  const firstCashDisplay = convertCurrency(firstCashEur, 'EUR', displayCurrency, usdToEur);
+  const firstPortEur = sliced.length
+    ? (scope === 'INVESTED' ? sliced[0].investmentCapitalEur : sliced[0].portfolioEur)
+    : 0;
+  const firstPct = firstPortEur > 0 ? (firstCashEur / firstPortEur) * 100 : 0;
+
+  const points = sliced.map((pt, idx) => {
+    const prev = idx > 0 ? sliced[idx - 1] : null;
+    const cashEur = scope === 'INVESTED' ? pt.investedCashEur : pt.totalCashEur;
+    const portfolioEur = scope === 'INVESTED' ? pt.investmentCapitalEur : pt.portfolioEur;
+    const prevCashEur = prev ? (scope === 'INVESTED' ? prev.investedCashEur : prev.totalCashEur) : cashEur;
+    const prevPortEur = prev ? (scope === 'INVESTED' ? prev.investmentCapitalEur : prev.portfolioEur) : portfolioEur;
+
+    const cashDisplay = convertCurrency(cashEur, 'EUR', displayCurrency, usdToEur);
+    const portfolioDisplay = convertCurrency(portfolioEur, 'EUR', displayCurrency, usdToEur);
+    const prevCashDisplay = convertCurrency(prevCashEur, 'EUR', displayCurrency, usdToEur);
+
+    const pctPortfolio = portfolioEur > 0 ? (cashEur / portfolioEur) * 100 : 0;
+    const prevPctPortfolio = prevPortEur > 0 ? (prevCashEur / prevPortEur) * 100 : pctPortfolio;
+
+    const deltaCashEur = prev ? cashEur - prevCashEur : 0;
+    const deltaCashDisplay = prev ? cashDisplay - prevCashDisplay : 0;
+    const deltaCashPct = prev && prevCashEur > 0 ? (deltaCashEur / prevCashEur) * 100 : 0;
+
+    const cumDeltaCashEur = cashEur - firstCashEur;
+    const cumDeltaCashDisplay = cashDisplay - firstCashDisplay;
+    const cumDeltaCashPct = firstCashEur > 0 ? (cumDeltaCashEur / firstCashEur) * 100 : 0;
+
+    const deltaPctPp = prev ? pctPortfolio - prevPctPortfolio : 0;
+    const cumDeltaPctPp = pctPortfolio - firstPct;
+
+    const dayEvents = (eventsByDate.get(pt.date) || []).map((ev) => ({
+      ...ev,
+      deltaDisplay: convertCurrency(Number(ev.deltaEur) || 0, 'EUR', displayCurrency, usdToEur)
+    }));
+
+    if (pt.reconstructed) reconstructedCount += 1;
+    if (pt.manual) manualCount += 1;
+
+    return {
+      date: pt.date,
+      cashEur,
+      cashDisplay,
+      totalCashEur: pt.totalCashEur,
+      investedCashEur: pt.investedCashEur,
+      personalCashEur: pt.personalCashEur,
+      investedCashDisplay: convertCurrency(pt.investedCashEur, 'EUR', displayCurrency, usdToEur),
+      personalCashDisplay: convertCurrency(pt.personalCashEur, 'EUR', displayCurrency, usdToEur),
+      portfolioEur,
+      portfolioDisplay,
+      pctPortfolio,
+      eurCashDisplay: pt.eurCashEur !== null ? convertCurrency(pt.eurCashEur, 'EUR', displayCurrency, usdToEur) : null,
+      usdCashDisplay: pt.usdCashEur !== null ? convertCurrency(pt.usdCashEur, 'EUR', displayCurrency, usdToEur) : null,
+      deltaCashEur,
+      deltaCashDisplay,
+      deltaCashPct,
+      cumDeltaCashEur,
+      cumDeltaCashDisplay,
+      cumDeltaCashPct,
+      deltaPctPp,
+      cumDeltaPctPp,
+      events: dayEvents,
+      hasEvents: dayEvents.length > 0,
+      note: pt.note || '',
+      manual: Boolean(pt.manual),
+      reconstructed: Boolean(pt.reconstructed),
+      portfolioEstimated: Boolean(pt.portfolioEstimated),
+      isToday: Boolean(pt.isToday)
+    };
+  });
+
+  // Estadísticas resumen sobre el rango visible
+  let sumCash = 0;
+  let sumPct = 0;
+  let minCashDisplay = Infinity;
+  let minCashDate = null;
+  let maxCashDisplay = -Infinity;
+  let maxCashDate = null;
+  let minPct = Infinity;
+  let minPctDate = null;
+  let maxPct = -Infinity;
+  let maxPctDate = null;
+
+  points.forEach((pt) => {
+    sumCash += pt.cashDisplay;
+    sumPct += pt.pctPortfolio;
+    if (pt.cashDisplay < minCashDisplay) {
+      minCashDisplay = pt.cashDisplay;
+      minCashDate = pt.date;
+    }
+    if (pt.cashDisplay > maxCashDisplay) {
+      maxCashDisplay = pt.cashDisplay;
+      maxCashDate = pt.date;
+    }
+    if (pt.pctPortfolio < minPct) {
+      minPct = pt.pctPortfolio;
+      minPctDate = pt.date;
+    }
+    if (pt.pctPortfolio > maxPct) {
+      maxPct = pt.pctPortfolio;
+      maxPctDate = pt.date;
+    }
+  });
+
+  const count = points.length;
+  const lastPt = count > 0 ? points[count - 1] : null;
+  const firstPt = count > 0 ? points[0] : null;
+
+  return {
+    points,
+    totalRecordedCount: rawTimeline.length,
+    reconstructedCount,
+    manualCount,
+    scope,
+    range,
+    displayCurrency,
+    hasExcludedCash: livePersonalCashEur > 0.01,
+    startDate: firstPt?.date || todayIso,
+    endDate: lastPt?.date || todayIso,
+    summary: {
+      currentCashDisplay: lastPt?.cashDisplay || 0,
+      startCashDisplay: firstPt?.cashDisplay || 0,
+      deltaCashDisplay: lastPt?.cumDeltaCashDisplay || 0,
+      deltaCashPct: lastPt?.cumDeltaCashPct || 0,
+      avgCashDisplay: count > 0 ? sumCash / count : 0,
+      minCashDisplay: Number.isFinite(minCashDisplay) ? minCashDisplay : 0,
+      minCashDate,
+      maxCashDisplay: Number.isFinite(maxCashDisplay) ? maxCashDisplay : 0,
+      maxCashDate,
+      currentPct: lastPt?.pctPortfolio || 0,
+      startPct: firstPt?.pctPortfolio || 0,
+      deltaPctPp: lastPt?.cumDeltaPctPp || 0,
+      avgPct: count > 0 ? sumPct / count : 0,
+      minPct: Number.isFinite(minPct) ? minPct : 0,
+      minPctDate,
+      maxPct: Number.isFinite(maxPct) ? maxPct : 0,
+      maxPctDate
+    }
   };
 }
 
@@ -5562,6 +6064,7 @@ function buildInitialData() {
   base.dividends.visibleColumns = [...DEFAULT_DIVIDENDS_VISIBLE_COLS];
   base.dividends.mobileView = false;
   base.wealthHistory = [];
+  base.cashHistory = [];
   base.wealthEvents = [];
   base.changeLog = [];
   applyLocalOfficialQuotesToEquities(base);
@@ -5609,12 +6112,13 @@ function loadPersistedData() {
         visibleColumns: parsed.dividends?.visibleColumns?.length ? parsed.dividends.visibleColumns : fresh.dividends.visibleColumns
       },
       wealthHistory: Array.isArray(parsed.wealthHistory) ? [...parsed.wealthHistory] : [],
+      cashHistory: Array.isArray(parsed.cashHistory) ? [...parsed.cashHistory] : [],
       wealthEvents: Array.isArray(parsed.wealthEvents) ? [...parsed.wealthEvents] : [],
       changeLog: Array.isArray(parsed.changeLog) ? [...parsed.changeLog] : []
     };
     ensureRetroactiveChangeLog(merged);
     applyLocalOfficialQuotesToEquities(merged);
-    if (merged.meta?.hasUserChanges || merged.wealthHistory.length > 0) {
+    if (merged.meta?.hasUserChanges || merged.wealthHistory.length > 0 || merged.cashHistory.length > 0) {
       syncTodayWealthSnapshot(merged);
     }
     return merged;
@@ -5667,6 +6171,12 @@ function createStore() {
       error: null
     },
     liqSort: { key: 'valueEur', dir: 'desc' },
+    liqChart: {
+      mode: 'BOTH', // 'BOTH' | 'CASH' | 'PCT'
+      scope: 'TOTAL', // 'TOTAL' | 'INVESTED'
+      range: 'ALL', // '1M' | '3M' | '6M' | 'YTD' | '1A' | '3A' | 'ALL'
+      collapsed: false
+    },
     optSort: { key: null, dir: 'asc' },
     divSort: { key: null, dir: 'asc' },
     eqQuoteSyncing: false,
@@ -5765,7 +6275,7 @@ function createStore() {
           });
         }
       }
-      if (!options.skipWealthSnapshot && (isUserMutation || data.meta?.hasUserChanges || data.wealthHistory?.length > 0)) {
+      if (!options.skipWealthSnapshot && (isUserMutation || data.meta?.hasUserChanges || data.wealthHistory?.length > 0 || data.cashHistory?.length > 0)) {
         syncTodayWealthSnapshot(data);
       }
       if (shouldPersist) persist();
@@ -5887,6 +6397,7 @@ function createStore() {
           undoHistory: []
         },
         wealthHistory: Array.isArray(jsonObj.wealthHistory) ? [...jsonObj.wealthHistory] : [],
+        cashHistory: Array.isArray(jsonObj.cashHistory) ? [...jsonObj.cashHistory] : [],
         wealthEvents: Array.isArray(jsonObj.wealthEvents) ? [...jsonObj.wealthEvents] : [],
         changeLog: Array.isArray(jsonObj.changeLog) ? [...jsonObj.changeLog] : []
       };
@@ -7318,6 +7829,350 @@ function mountBitcoinHistoryChart(container, payload, options = {}, rootShell) {
   });
 }
 
+/**
+ * 8) Gráfico de Evolución Histórica del Efectivo y Comparativa % sobre Cartera
+ * Soporta 3 modos: 'BOTH' (eje doble Efectivo + % s/ Cartera), 'CASH' (solo efectivo) y 'PCT' (solo % s/ cartera).
+ */
+function mountCashEvolutionChart(container, cashSeries = {}, options = {}, rootShell) {
+  if (!container) return;
+  const points = cashSeries?.points || [];
+  const cur = cashSeries?.displayCurrency || 'EUR';
+  const summary = cashSeries?.summary || {};
+  const mode = options.mode === 'CASH' || options.mode === 'PCT' ? options.mode : 'BOTH';
+  const showCash = mode === 'BOTH' || mode === 'CASH';
+  const showPct = mode === 'BOTH' || mode === 'PCT';
+  const isInvestedScope = cashSeries?.scope === 'INVESTED';
+
+  const CASH_COLOR = '#22c58b';
+  const PCT_COLOR = '#f59e0b';
+
+  const width = Math.max(300, container.clientWidth || 760);
+  const height = 285;
+  const padL = mode === 'PCT' ? (width < 480 ? 48 : 54) : (width < 480 ? 60 : 80);
+  const padR = mode === 'BOTH' ? (width < 480 ? 44 : 54) : 16;
+  const padT = 18;
+  const padB = 30;
+  const plotW = Math.max(80, width - padL - padR);
+  const plotH = height - padT - padB;
+
+  const formatCashAxis = (v) => {
+    const sym = cur === 'USD' ? '$' : '€';
+    if (width < 480 && Math.abs(v) >= 1000) {
+      const dec = Math.abs(v) < 10000 ? 1 : 0;
+      return `${formatNumberEU(v / 1000, dec)}k ${sym}`;
+    }
+    return formatCurrencyEU(v, cur, 0);
+  };
+
+  if (!points.length) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Sin datos de liquidez registrados todavía.</div>`;
+    return;
+  }
+
+  // Escala eje Efectivo
+  let minCash = points[0].cashDisplay;
+  let maxCash = points[0].cashDisplay;
+  points.forEach((pt) => {
+    if (pt.cashDisplay < minCash) minCash = pt.cashDisplay;
+    if (pt.cashDisplay > maxCash) maxCash = pt.cashDisplay;
+  });
+  const cashSpan = Math.max(maxCash * 0.12, maxCash - minCash, 500);
+  const cashMin = Math.max(0, minCash - cashSpan * 0.16);
+  const cashMax = maxCash + cashSpan * 0.16;
+
+  // Escala eje % sobre Cartera
+  let minPct = points[0].pctPortfolio;
+  let maxPct = points[0].pctPortfolio;
+  points.forEach((pt) => {
+    if (pt.pctPortfolio < minPct) minPct = pt.pctPortfolio;
+    if (pt.pctPortfolio > maxPct) maxPct = pt.pctPortfolio;
+  });
+  const pctSpan = Math.max(6, maxPct - minPct);
+  const pctMin = Math.max(0, Math.floor((minPct - pctSpan * 0.18) / 2) * 2);
+  const pctMaxRaw = Math.min(100, maxPct + pctSpan * 0.18);
+  const pctMax = Math.max(pctMin + 4, Math.min(100, Math.ceil(pctMaxRaw / 2) * 2));
+
+  const xOf = (idx) => padL + (points.length <= 1 ? plotW / 2 : (idx / (points.length - 1)) * plotW);
+  const yCashOf = (val) => padT + plotH - ((val - cashMin) / Math.max(1, cashMax - cashMin)) * plotH;
+  const yPctOf = (val) => padT + plotH - ((val - pctMin) / Math.max(0.1, pctMax - pctMin)) * plotH;
+
+  // Ticks Y (5 niveles)
+  const leftTicks = [];
+  const rightTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const ratio = i / 4;
+    const y = padT + plotH - ratio * plotH;
+    if (mode === 'PCT') {
+      const v = pctMin + (pctMax - pctMin) * ratio;
+      leftTicks.push({ label: formatPctEU(v, pctMax - pctMin < 10 ? 1 : 0), y });
+    } else {
+      const v = cashMin + (cashMax - cashMin) * ratio;
+      leftTicks.push({ label: formatCashAxis(v), y });
+    }
+    if (mode === 'BOTH') {
+      const vp = pctMin + (pctMax - pctMin) * ratio;
+      rightTicks.push({ label: formatPctEU(vp, pctMax - pctMin < 10 ? 1 : 0), y });
+    }
+  }
+
+  // Ticks eje X
+  const xTickCount = Math.min(points.length, width < 480 ? 4 : 6);
+  const xTicks = [];
+  const usedX = new Set();
+  for (let i = 0; i < xTickCount; i++) {
+    const idx = xTickCount <= 1 ? 0 : Math.round((i * (points.length - 1)) / (xTickCount - 1));
+    if (usedX.has(idx)) continue;
+    usedX.add(idx);
+    xTicks.push({ idx, x: xOf(idx), label: formatDateEU(points[idx].date) });
+  }
+
+  // Trazados
+  const cashPath = showCash
+    ? points.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yCashOf(pt.cashDisplay).toFixed(1)}`).join(' ')
+    : '';
+  const cashArea =
+    showCash && points.length > 1
+      ? `${cashPath} L${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  const pctPath = showPct
+    ? points.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yPctOf(pt.pctPortfolio).toFixed(1)}`).join(' ')
+    : '';
+  const pctArea =
+    mode === 'PCT' && points.length > 1
+      ? `${pctPath} L${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  // Línea de media histórica en modos individuales
+  let meanLineSvg = '';
+  if (points.length > 1 && mode === 'CASH' && Number.isFinite(summary.avgCashDisplay)) {
+    const my = yCashOf(summary.avgCashDisplay);
+    if (my >= padT + 4 && my <= padT + plotH - 4) {
+      meanLineSvg = `
+        <line x1="${padL}" y1="${my.toFixed(1)}" x2="${width - padR}" y2="${my.toFixed(1)}" stroke="#2b8ff3" stroke-dasharray="5 4" stroke-opacity="0.78" stroke-width="1.3"/>
+        <text x="${width - padR - 4}" y="${Math.max(padT + 11, my - 5).toFixed(1)}" text-anchor="end" font-size="11" fill="#2b8ff3" class="tabular-nums">Media hist.: ${formatCurrencyEU(summary.avgCashDisplay, cur, 0)}</text>
+      `;
+    }
+  } else if (points.length > 1 && mode === 'PCT' && Number.isFinite(summary.avgPct)) {
+    const my = yPctOf(summary.avgPct);
+    if (my >= padT + 4 && my <= padT + plotH - 4) {
+      meanLineSvg = `
+        <line x1="${padL}" y1="${my.toFixed(1)}" x2="${width - padR}" y2="${my.toFixed(1)}" stroke="#2b8ff3" stroke-dasharray="5 4" stroke-opacity="0.78" stroke-width="1.3"/>
+        <text x="${width - padR - 4}" y="${Math.max(padT + 11, my - 5).toFixed(1)}" text-anchor="end" font-size="11" fill="#2b8ff3" class="tabular-nums">Media hist.: ${formatPctEU(summary.avgPct, 1)}</text>
+      `;
+    }
+  }
+
+  // Marcadores de puntos únicos o fechas con movimientos/manuales
+  let markersSvg = '';
+  if (points.length === 1) {
+    const cx = xOf(0).toFixed(1);
+    if (showCash) {
+      markersSvg += `<circle cx="${cx}" cy="${yCashOf(points[0].cashDisplay).toFixed(1)}" r="5.5" fill="${CASH_COLOR}" stroke="var(--ag-surface)" stroke-width="2"/>`;
+    }
+    if (showPct) {
+      markersSvg += `<circle cx="${cx}" cy="${yPctOf(points[0].pctPortfolio).toFixed(1)}" r="5" fill="${PCT_COLOR}" stroke="var(--ag-surface)" stroke-width="2"/>`;
+    }
+  } else {
+    markersSvg = points
+      .map((pt, idx) => {
+        if (!pt.hasEvents && !pt.manual) return '';
+        const cx = xOf(idx).toFixed(1);
+        const cy = (showCash ? yCashOf(pt.cashDisplay) : yPctOf(pt.pctPortfolio)).toFixed(1);
+        const fill = pt.manual ? '#2b8ff3' : pt.deltaCashEur >= 0 ? CASH_COLOR : '#ef4444';
+        return `<circle cx="${cx}" cy="${cy}" r="3.6" fill="${fill}" stroke="var(--ag-surface)" stroke-width="1.4"/>`;
+      })
+      .join('');
+  }
+
+  const singlePointHintSvg =
+    points.length === 1
+      ? `<text x="${(padL + plotW / 2).toFixed(1)}" y="${(padT + 14).toFixed(1)}" text-anchor="middle" font-size="11" fill="var(--ag-text-muted)">Primer punto registrado (${formatDateEU(points[0].date)}) · Se añadirán cortes diarios automáticamente o pulsa "+ Registrar fecha"</text>`
+      : '';
+
+  container.innerHTML = `
+    <svg data-chart-interactive="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+      ${leftTicks
+        .map(
+          (t) => `
+        <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${width - padR}" y2="${t.y.toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>
+        <text x="${padL - 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="${mode === 'BOTH' ? CASH_COLOR : 'var(--ag-text-muted)'}" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      ${rightTicks
+        .map(
+          (t) => `
+        <text x="${width - padR + 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="start" font-size="11.5" fill="${PCT_COLOR}" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      ${meanLineSvg}
+      ${cashArea ? `<path d="${cashArea}" fill="${CASH_COLOR}" fill-opacity="${mode === 'BOTH' ? '0.11' : '0.15'}"></path>` : ''}
+      ${pctArea ? `<path d="${pctArea}" fill="${PCT_COLOR}" fill-opacity="0.14"></path>` : ''}
+      ${showCash && points.length > 1 ? `<path d="${cashPath}" fill="none" stroke="${CASH_COLOR}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : ''}
+      ${showPct && points.length > 1 ? `<path d="${pctPath}" fill="none" stroke="${PCT_COLOR}" stroke-width="${mode === 'BOTH' ? '2.1' : '2.4'}" ${mode === 'BOTH' ? 'stroke-dasharray="6 3"' : ''} stroke-linecap="round" stroke-linejoin="round"></path>` : ''}
+      ${markersSvg}
+      ${singlePointHintSvg}
+      ${xTicks
+        .map(
+          (t, i) => `
+        <text x="${t.x.toFixed(1)}" y="${height - 6}" text-anchor="${xTicks.length === 1 ? 'middle' : i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      <line class="ag-cash-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--ag-text-secondary)" stroke-width="1" stroke-dasharray="3 3" style="opacity:0"/>
+      <g class="ag-cash-dots"></g>
+      <rect class="ag-cash-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;touch-action:pan-y"/>
+    </svg>
+  `;
+
+  const svg = container.querySelector('svg');
+  const hit = svg.querySelector('.ag-cash-hit');
+  const cross = svg.querySelector('.ag-cash-cross');
+  const dotsG = svg.querySelector('.ag-cash-dots');
+
+  function updateHover(clientX, clientY) {
+    const rect = svg.getBoundingClientRect();
+    const scaleX = width / Math.max(1, rect.width);
+    const relX = (clientX - rect.left) * scaleX - padL;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
+    const idx = points.length <= 1 ? 0 : Math.round(ratio * (points.length - 1));
+    const pt = points[idx];
+    if (!pt) return;
+
+    const cx = xOf(idx);
+    cross.setAttribute('x1', cx.toFixed(1));
+    cross.setAttribute('x2', cx.toFixed(1));
+    cross.style.opacity = '0.75';
+
+    let dotsHtml = '';
+    if (showCash) {
+      dotsHtml += `<circle cx="${cx.toFixed(1)}" cy="${yCashOf(pt.cashDisplay).toFixed(1)}" r="4.8" fill="${CASH_COLOR}" stroke="var(--ag-surface)" stroke-width="1.8"/>`;
+    }
+    if (showPct) {
+      dotsHtml += `<circle cx="${cx.toFixed(1)}" cy="${yPctOf(pt.pctPortfolio).toFixed(1)}" r="4.6" fill="${PCT_COLOR}" stroke="var(--ag-surface)" stroke-width="1.8"/>`;
+    }
+    dotsG.innerHTML = dotsHtml;
+
+    const tag = pt.isToday
+      ? 'Hoy (en vivo)'
+      : pt.manual
+      ? 'Registro manual'
+      : pt.reconstructed
+      ? 'Reconstruido'
+      : 'Corte diario';
+
+    const cashDeltaColor = pt.cumDeltaCashDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+    const pctDeltaColor = pt.cumDeltaPctPp >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+    const prevDeltaHtml =
+      idx > 0 && Math.abs(pt.deltaCashDisplay) > 0.01
+        ? `<div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px;font-size:11px;color:var(--ag-text-secondary)">
+            <span>Var. vs corte anterior:</span>
+            <span class="tabular-nums" style="color:${pt.deltaCashDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
+              ${formatCurrencyEU(pt.deltaCashDisplay, cur, 2, true)} (${formatPctEU(pt.deltaCashPct, 1, false, true)})
+            </span>
+          </div>`
+        : '';
+
+    const breakdownLines = [];
+    if (pt.personalCashEur > 0.01 && !isInvestedScope) {
+      breakdownLines.push(`
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
+          <span>Inversión / Personal excl.:</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.investedCashDisplay, cur, 0)} / ${formatCurrencyEU(pt.personalCashDisplay, cur, 0)}</span>
+        </div>
+      `);
+    }
+    if (pt.eurCashDisplay !== null && pt.usdCashDisplay !== null) {
+      breakdownLines.push(`
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
+          <span>Divisas (EUR / USD):</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.eurCashDisplay, cur, 0)} / ${formatCurrencyEU(pt.usdCashDisplay, cur, 0)}</span>
+        </div>
+      `);
+    }
+
+    const eventsHtml =
+      pt.events?.length || pt.note
+        ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px">
+            ${
+              pt.note
+                ? `<div style="color:var(--ag-text-secondary)">📝 ${escapeAttr(pt.note)}</div>`
+                : ''
+            }
+            ${(pt.events || [])
+              .map(
+                (ev) => `
+              <div style="display:flex;justify-content:space-between;gap:10px;margin-top:2px">
+                <span style="color:var(--ag-text-secondary)">${escapeAttr(ev.comment || ev.source || 'Movimiento')}</span>
+                <strong class="tabular-nums" style="color:${ev.deltaDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${formatCurrencyEU(ev.deltaDisplay, cur, 0, true)}</strong>
+              </div>
+            `
+              )
+              .join('')}
+          </div>`
+        : '';
+
+    const html = `
+      <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px;display:flex;justify-content:space-between;gap:12px">
+        <span>${formatDateEU(pt.date)}</span>
+        <span style="color:var(--ag-text-muted);font-weight:500">${tag}</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:14px">
+        <span><span style="color:${CASH_COLOR}">●</span> ${isInvestedScope ? 'Efectivo Inversión:' : 'Efectivo Total:'}</span>
+        <strong class="tabular-nums">
+          ${formatCurrencyEU(pt.cashDisplay, cur, 2)}
+          ${idx > 0 ? `<span style="font-weight:500;margin-left:4px;color:${cashDeltaColor}">(${formatPctEU(pt.cumDeltaCashPct, 1, false, true)})</span>` : ''}
+        </strong>
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px">
+        <span><span style="color:${PCT_COLOR}">●</span> % s/ ${isInvestedScope ? 'Cap. Inversión' : 'Cartera'}:</span>
+        <strong class="tabular-nums">
+          ${formatPctEU(pt.pctPortfolio, 2)}
+          ${idx > 0 ? `<span style="font-weight:500;margin-left:4px;color:${pctDeltaColor}">(${pt.cumDeltaPctPp >= 0 ? '+' : ''}${formatNumberEU(pt.cumDeltaPctPp, 1)} pp)</span>` : ''}
+        </strong>
+      </div>
+      ${prevDeltaHtml}
+      <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px;color:var(--ag-text-secondary)">
+        <div style="display:flex;justify-content:space-between;gap:12px">
+          <span>${isInvestedScope ? 'Capital Inversión' : 'Patrimonio Total'}${pt.portfolioEstimated ? ' (est.)' : ''}:</span>
+          <strong class="tabular-nums">${formatCurrencyEU(pt.portfolioDisplay, cur, 0)}</strong>
+        </div>
+        ${breakdownLines.join('')}
+      </div>
+      ${eventsHtml}
+    `;
+    showTooltip(clientX, clientY, html, rootShell);
+  }
+
+  hit.addEventListener('mousemove', (e) => updateHover(e.clientX, e.clientY));
+  hit.addEventListener('mouseleave', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+  hit.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener('touchend', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+}
+
 /* === src/components/modals.js === */
 // Sistema completo de modales HTML (sin window.prompt/confirm para compatibilidad 100% en iframes y móviles)
 function renderModalHtml(data, ui) {
@@ -8108,6 +8963,99 @@ function renderModalHtml(data, ui) {
               <li>Copia el <strong>Client ID</strong> (termina en <code>.apps.googleusercontent.com</code>), pégalo arriba y pulsa <strong>Conectar con Google Drive</strong>.</li>
             </ol>
           </details>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.type === 'CASH_HISTORY_ENTRY') {
+    const cur = data.meta?.displayCurrency || 'EUR';
+    const fx = Number(data.meta?.usdToEur) || 0.92421;
+    const saved = (Array.isArray(data.cashHistory) ? [...data.cashHistory] : [])
+      .filter((p) => p && p.date)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const defaultDate = modal.date || new Date().toISOString().slice(0, 10);
+
+    return `
+      <div class="ag-modal-backdrop" data-action="backdrop-close-modal">
+        <div class="ag-modal" style="max-width:540px">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h3 class="text-base font-semibold m-0">Registrar Corte Histórico de Efectivo</h3>
+              <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+                Añade o actualiza el efectivo (y opcionalmente el patrimonio total) en cualquier fecha pasada para enriquecer la comparativa histórica.
+              </p>
+            </div>
+            ${closeBtn}
+          </div>
+
+          <form id="form-cash-history-entry" class="space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Fecha *</label>
+                <input name="date" type="date" required class="ag-input w-full" value="${escapeAttr(defaultDate)}"/>
+              </div>
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Efectivo Total (${cur}) *</label>
+                <input name="cashAmount" type="text" required class="ag-input w-full tabular-nums" placeholder="Ej. 35.000,00"/>
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Patrimonio Total de Cartera (${cur}) — opcional</label>
+                <input name="portfolioAmount" type="text" class="ag-input w-full tabular-nums" placeholder="Si lo dejas vacío, se estimará para calcular el % s/ cartera"/>
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Nota / Comentario (opcional)</label>
+                <input name="note" type="text" class="ag-input w-full" placeholder="Ej. Cierre mensual, entrada liquidez, venta posición..."/>
+              </div>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" class="ag-btn" data-action="close-modal">Cerrar</button>
+              <button type="submit" class="ag-btn ag-btn-primary">Guardar corte histórico</button>
+            </div>
+          </form>
+
+          ${
+            saved.length
+              ? `
+            <div class="mt-4 pt-3" style="border-top:1px solid var(--ag-border)">
+              <div class="text-xs font-semibold mb-2" style="color:var(--ag-text-secondary)">
+                Cortes guardados (${saved.length})
+              </div>
+              <div class="space-y-1.5" style="max-height:190px;overflow-y:auto">
+                ${saved
+                  .slice(0, 30)
+                  .map((p) => {
+                    const cVal = cur === 'USD' ? (Number(p.totalCashEur) || 0) / fx : Number(p.totalCashEur) || 0;
+                    const pVal = Number(p.portfolioEur) > 0 ? (cur === 'USD' ? Number(p.portfolioEur) / fx : Number(p.portfolioEur)) : null;
+                    const pct = pVal && pVal > 0 ? (cVal / pVal) * 100 : null;
+                    return `
+                      <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+                        <div class="min-w-0">
+                          <span class="font-semibold tabular-nums">${formatDateEU(p.date)}</span>
+                          <span class="ml-1.5 ag-badge ${p.manual ? 'ag-badge-info' : 'ag-badge-neutral'}">${p.manual ? 'Manual' : 'Auto'}</span>
+                          ${p.note ? `<span class="ml-1.5 truncate" style="color:var(--ag-text-muted)">${escapeAttr(p.note)}</span>` : ''}
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0 tabular-nums">
+                          <strong>${formatCurrencyEU(cVal, cur, 0)}</strong>
+                          ${pct !== null ? `<span style="color:#f59e0b">${formatNumberEU(pct, 1)} %</span>` : ''}
+                          <button
+                            type="button"
+                            class="ag-btn ag-btn-danger py-0.5 px-1.5 text-xs"
+                            data-action="delete-cash-history-point"
+                            data-date="${escapeAttr(p.date)}"
+                            title="Eliminar corte del ${formatDateEU(p.date)}"
+                          >✕</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
       </div>
     `;
@@ -9978,6 +10926,16 @@ function mountBitcoinCharts(rootNode, data, ui = {}) {
 
 
 
+const CASH_CHART_RANGES = [
+  { id: '1M', label: '1M' },
+  { id: '3M', label: '3M' },
+  { id: '6M', label: '6M' },
+  { id: 'YTD', label: 'YTD' },
+  { id: '1A', label: '1A' },
+  { id: '3A', label: '3A' },
+  { id: 'ALL', label: 'Todo' }
+];
+
 function getLiquiditySortCols(displayCur) {
   return [
     { key: 'broker', label: 'Entidad / Bróker', num: false },
@@ -10040,6 +10998,14 @@ function renderLiquidityView(data, ui = {}) {
   const liq = gp.liquidity;
 
   const liqSort = ui.liqSort || { key: 'valueEur', dir: 'desc' };
+  const chartUi = ui.liqChart || { mode: 'BOTH', scope: 'TOTAL', range: 'ALL', collapsed: false };
+  const chartMode = chartUi.mode === 'CASH' || chartUi.mode === 'PCT' ? chartUi.mode : 'BOTH';
+  const chartScope = chartUi.scope === 'INVESTED' && liq.personalCashEur > 0.01 ? 'INVESTED' : 'TOTAL';
+  const chartRange = chartUi.range || 'ALL';
+  const cashSeries = computeCashEvolutionSeries(data, { range: chartRange, scope: chartScope });
+  const cSum = cashSeries.summary;
+  const isInvestedScope = chartScope === 'INVESTED';
+
   const undoHistory = Array.isArray(data.liquidityConfig?.undoHistory) ? data.liquidityConfig.undoHistory : [];
   const undoCount = undoHistory.length;
   const lastUndoLabel = undoCount > 0 ? undoHistory[undoCount - 1].label : '';
@@ -10068,6 +11034,9 @@ function renderLiquidityView(data, ui = {}) {
 
   const cols = getLiquiditySortCols(cur);
   const sortedAccounts = sortLiquidityAccounts(liq.accounts, liqSort);
+
+  const deltaCashColor = cSum.deltaCashDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+  const deltaPpColor = cSum.deltaPctPp >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
 
   return `
     <div class="space-y-5">
@@ -10116,6 +11085,136 @@ function renderLiquidityView(data, ui = {}) {
             Renta pasiva anual est.: ${formatCurrencyEU(liq.totalDisplay * (liq.weightedApy / 100), cur)}
           </div>
         </div>
+      </div>
+
+      <!-- Gráfico de Evolución Histórica del Efectivo y % sobre Cartera -->
+      <div class="ag-card" id="liq-cash-evolution-card">
+        <div class="flex flex-wrap items-start justify-between gap-3 ${chartUi.collapsed ? '' : 'mb-3'}">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-base font-semibold m-0">Evolución del Efectivo y % sobre Cartera</h2>
+              <span class="ag-badge ag-badge-info">Desde ${formatDateEU(cashSeries.startDate)}</span>
+              <span class="ag-badge ag-badge-neutral">${cashSeries.points.length} ${cashSeries.points.length === 1 ? 'corte' : 'cortes'}</span>
+            </div>
+            <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+              Evolución del efectivo acumulado y comparativa histórica de su peso porcentual sobre ${isInvestedScope ? 'el Capital de Inversión' : 'tu Patrimonio Neto Total'}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${
+              !chartUi.collapsed
+                ? `
+                  <div class="ag-seg-group" role="group" aria-label="Modo de visualización efectivo">
+                    <button type="button" class="ag-seg-btn ${chartMode === 'BOTH' ? 'active' : ''}" data-action="set-liq-chart-mode" data-mode="BOTH">Ambos</button>
+                    <button type="button" class="ag-seg-btn ${chartMode === 'CASH' ? 'active' : ''}" data-action="set-liq-chart-mode" data-mode="CASH">Efectivo (${cur})</button>
+                    <button type="button" class="ag-seg-btn ${chartMode === 'PCT' ? 'active' : ''}" data-action="set-liq-chart-mode" data-mode="PCT">% s/ Cartera</button>
+                  </div>
+                  ${
+                    cashSeries.hasExcludedCash
+                      ? `
+                        <div class="ag-seg-group" role="group" aria-label="Base de cálculo liquidez">
+                          <button type="button" class="ag-seg-btn ${!isInvestedScope ? 'active' : ''}" data-action="set-liq-chart-scope" data-scope="TOTAL" title="Toda la liquidez frente al Patrimonio Neto Total">Total</button>
+                          <button type="button" class="ag-seg-btn ${isInvestedScope ? 'active' : ''}" data-action="set-liq-chart-scope" data-scope="INVESTED" title="Solo liquidez de inversión/colateral frente al Capital de Inversión">Inversión</button>
+                        </div>
+                      `
+                      : ''
+                  }
+                  <button
+                    type="button"
+                    class="ag-btn py-1 px-2.5 text-xs"
+                    data-action="open-cash-history-modal"
+                    title="Añadir o editar un corte histórico de efectivo para fechas pasadas"
+                  >
+                    + Registrar fecha
+                  </button>
+                `
+                : ''
+            }
+            <button
+              type="button"
+              class="ag-btn py-1 px-2.5 text-xs shrink-0"
+              data-action="toggle-liq-chart-collapse"
+              aria-expanded="${chartUi.collapsed ? 'false' : 'true'}"
+              title="${chartUi.collapsed ? 'Expandir gráfica' : 'Contraer gráfica'}"
+            >
+              <span>${chartUi.collapsed ? '▾ Expandir' : '▴ Contraer'}</span>
+            </button>
+          </div>
+        </div>
+
+        ${
+          chartUi.collapsed
+            ? ''
+            : `
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex flex-wrap items-center gap-3 text-xs" style="color:var(--ag-text-secondary)">
+              ${
+                chartMode !== 'PCT'
+                  ? `<span class="inline-flex items-center gap-1.5"><span style="width:9px;height:9px;border-radius:999px;background:#22c58b;display:inline-block"></span><span>${isInvestedScope ? 'Efectivo Inversión' : 'Efectivo Total'} (${cur})</span></span>`
+                  : ''
+              }
+              ${
+                chartMode !== 'CASH'
+                  ? `<span class="inline-flex items-center gap-1.5"><span style="width:14px;height:2px;background:#f59e0b;display:inline-block;${chartMode === 'BOTH' ? 'border-top:2px dashed #f59e0b;background:transparent' : ''}"></span><span>% s/ ${isInvestedScope ? 'Cap. Inversión' : 'Cartera'}</span></span>`
+                  : ''
+              }
+            </div>
+            <div class="ag-seg-group" role="group" aria-label="Rango temporal efectivo">
+              ${CASH_CHART_RANGES.map(
+                (r) => `
+                <button type="button" class="ag-seg-btn ${chartRange === r.id ? 'active' : ''}" data-action="set-liq-chart-range" data-range="${r.id}">
+                  ${r.label}
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 mb-3">
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">${isInvestedScope ? 'Efectivo Inversión Actual' : 'Efectivo Actual'}</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5">
+                <strong class="text-sm tabular-nums">${formatCurrencyEU(cSum.currentCashDisplay, cur, 0)}</strong>
+                ${
+                  cashSeries.points.length > 1
+                    ? `<span class="tabular-nums font-semibold" style="color:${deltaCashColor}">${formatCurrencyEU(cSum.deltaCashDisplay, cur, 0, true)} (${formatPctEU(cSum.deltaCashPct, 1, false, true)})</span>`
+                    : `<span style="color:var(--ag-text-muted)">Inicio registro</span>`
+                }
+              </div>
+            </div>
+
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">Peso Actual s/ ${isInvestedScope ? 'Cap. Inversión' : 'Cartera'}</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5">
+                <strong class="text-sm tabular-nums" style="color:#f59e0b">${formatPctEU(cSum.currentPct, 2)}</strong>
+                ${
+                  cashSeries.points.length > 1
+                    ? `<span class="tabular-nums font-semibold" style="color:${deltaPpColor}">${cSum.deltaPctPp >= 0 ? '+' : ''}${formatNumberEU(cSum.deltaPctPp, 1)} pp</span>`
+                    : `<span style="color:var(--ag-text-muted)">vs inicio</span>`
+                }
+              </div>
+            </div>
+
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">Media Histórica (${chartRange === 'ALL' ? 'Todo' : chartRange})</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5">
+                <strong class="text-sm tabular-nums">${formatPctEU(cSum.avgPct, 1)}</strong>
+                <span class="tabular-nums" style="color:var(--ag-text-secondary)">${formatCurrencyEU(cSum.avgCashDisplay, cur, 0)}</span>
+              </div>
+            </div>
+
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">Rango Histórico (% / Efectivo)</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5 tabular-nums">
+                <strong>${formatPctEU(cSum.minPct, 1)} – ${formatPctEU(cSum.maxPct, 1)}</strong>
+                <span style="color:var(--ag-text-secondary)">${formatCurrencyEU(cSum.minCashDisplay, cur, 0)} – ${formatCurrencyEU(cSum.maxCashDisplay, cur, 0)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="liquidity-cash-chart" class="w-full"></div>
+        `
+        }
       </div>
 
       <!-- Aviso de Gestión Manual Independiente de Opciones -->
@@ -10300,6 +11399,21 @@ function renderLiquidityView(data, ui = {}) {
       </div>
     </div>
   `;
+}
+function mountLiquidityCharts(rootShell, data, ui = {}) {
+  const chartUi = ui.liqChart || { mode: 'BOTH', scope: 'TOTAL', range: 'ALL', collapsed: false };
+  if (chartUi.collapsed) return;
+
+  const container = rootShell.querySelector('#liquidity-cash-chart');
+  if (!container) return;
+
+  const mode = chartUi.mode === 'CASH' || chartUi.mode === 'PCT' ? chartUi.mode : 'BOTH';
+  const gp = computeGlobalPortfolio(data);
+  const scope = chartUi.scope === 'INVESTED' && (gp.liquidity?.personalCashEur || 0) > 0.01 ? 'INVESTED' : 'TOTAL';
+  const range = chartUi.range || 'ALL';
+
+  const cashSeries = computeCashEvolutionSeries(data, { range, scope });
+  mountCashEvolutionChart(container, cashSeries, { mode }, rootShell);
 }
 
 /* === src/views/options.js === */
@@ -11577,7 +12691,7 @@ function renderDividendsView(data, ui) {
 
 /* === src/app.js === */
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.26.1';
+const APP_BUILD_VERSION = '2026.12.27.1';
 function initPatrimonioApp(mountNode) {
   const store = createStore();
   let toastTimer = null;
@@ -11865,6 +12979,8 @@ function initPatrimonioApp(mountNode) {
       mountEquitiesCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'bitcoin') {
       mountBitcoinCharts(mountNode, data, ui);
+    } else if (ui.activeTab === 'liquidity') {
+      mountLiquidityCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'options') {
       mountOptionsCharts(mountNode, data, ui);
     }
@@ -13135,6 +14251,75 @@ function initPatrimonioApp(mountNode) {
       return;
     }
 
+    if (action === 'set-liq-chart-mode') {
+      const mode = actionEl.getAttribute('data-mode');
+      if (mode === 'BOTH' || mode === 'CASH' || mode === 'PCT') {
+        hideTooltip();
+        store.updateUi((u) => {
+          u.liqChart = { ...(u.liqChart || {}), mode };
+        });
+      }
+      return;
+    }
+
+    if (action === 'set-liq-chart-scope') {
+      const scope = actionEl.getAttribute('data-scope');
+      if (scope === 'TOTAL' || scope === 'INVESTED') {
+        hideTooltip();
+        store.updateUi((u) => {
+          u.liqChart = { ...(u.liqChart || {}), scope };
+        });
+      }
+      return;
+    }
+
+    if (action === 'set-liq-chart-range') {
+      const range = actionEl.getAttribute('data-range') || 'ALL';
+      hideTooltip();
+      store.updateUi((u) => {
+        u.liqChart = { ...(u.liqChart || {}), range };
+      });
+      return;
+    }
+
+    if (action === 'toggle-liq-chart-collapse') {
+      hideTooltip();
+      store.updateUi((u) => {
+        const cur = u.liqChart || { mode: 'BOTH', scope: 'TOTAL', range: 'ALL', collapsed: false };
+        u.liqChart = { ...cur, collapsed: !cur.collapsed };
+      });
+      return;
+    }
+
+    if (action === 'open-cash-history-modal') {
+      store.updateUi((u) => {
+        u.modal = { type: 'CASH_HISTORY_ENTRY', date: getCurrentSpainDateIso() };
+      });
+      return;
+    }
+
+    if (action === 'delete-cash-history-point') {
+      const dt = actionEl.getAttribute('data-date');
+      if (!dt) return;
+      store.updateData(
+        (d) => {
+          deleteCashHistoryPoint(d, dt);
+        },
+        true,
+        {
+          skipWealthSnapshot: dt === getCurrentSpainDateIso(),
+          audit: {
+            category: 'Liquidez',
+            action: `Eliminar corte histórico (${formatDateEU(dt)})`,
+            detail: 'Eliminado del historial de efectivo',
+            source: 'Edición usuario'
+          }
+        }
+      );
+      store.showToast(`Corte histórico del ${formatDateEU(dt)} eliminado.`, 'info');
+      return;
+    }
+
     // Opciones
     if (action === 'toggle-opt-section') {
       hideTooltip();
@@ -14003,6 +15188,44 @@ function initPatrimonioApp(mountNode) {
         u.modal = null;
         u.toast = { type: 'success', message: `Movimiento registrado en Evolución de la Cartera (${formatDateEU(date)}).` };
       });
+      return;
+    }
+
+    if (form.id === 'form-cash-history-entry') {
+      const date = String(fd.get('date') || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        store.showToast('Introduce una fecha válida (AAAA-MM-DD).', 'error');
+        return;
+      }
+      const cur = store.getData().meta?.displayCurrency || 'EUR';
+      const fx = Number(store.getData().meta?.usdToEur) || 0.92421;
+      const rawCash = Math.max(0, parseNumberFlexible(fd.get('cashAmount')));
+      const rawPortStr = String(fd.get('portfolioAmount') || '').trim();
+      const rawPort = rawPortStr ? Math.max(0, parseNumberFlexible(rawPortStr)) : null;
+      const note = String(fd.get('note') || '').trim();
+
+      const totalCashEur = convertCurrency(rawCash, cur, 'EUR', fx);
+      const portfolioEur = rawPort !== null && rawPort > 0 ? convertCurrency(rawPort, cur, 'EUR', fx) : null;
+
+      store.updateData(
+        (d) => {
+          upsertManualCashHistoryPoint(d, { date, totalCashEur, portfolioEur, note });
+        },
+        true,
+        {
+          skipWealthSnapshot: date === getCurrentSpainDateIso(),
+          audit: {
+            category: 'Liquidez',
+            action: `Corte histórico efectivo (${formatDateEU(date)})`,
+            detail: `${formatCurrencyEU(rawCash, cur)}${rawPort ? ` · Cartera ${formatCurrencyEU(rawPort, cur)}` : ''}${note ? ` · "${note}"` : ''}`,
+            source: 'Edición usuario'
+          }
+        }
+      );
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: `Corte histórico de efectivo guardado (${formatDateEU(date)}).` };
+      });
     }
   });
 
@@ -14020,6 +15243,7 @@ function initPatrimonioApp(mountNode) {
       if (ui.activeTab === 'dashboard') mountDashboardCharts(mountNode, data, ui);
       else if (ui.activeTab === 'equities') mountEquitiesCharts(mountNode, data, ui);
       else if (ui.activeTab === 'bitcoin') mountBitcoinCharts(mountNode, data, ui);
+      else if (ui.activeTab === 'liquidity') mountLiquidityCharts(mountNode, data, ui);
       else if (ui.activeTab === 'options') mountOptionsCharts(mountNode, data, ui);
       if (ui.openDropdown) adjustOpenDropdownPosition();
     });

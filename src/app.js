@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.26.1';
+const APP_BUILD_VERSION = '2026.12.27.1';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -28,7 +28,13 @@ import {
   fetchOfficialBitcoinHourlyPrice,
   fetchBitcoinHistoricalPrices
 } from './core/marketQuotes.js';
-import { computeGlobalPortfolio, recordWealthEvent, getCurrentSpainDateIso } from './core/quant.js';
+import {
+  computeGlobalPortfolio,
+  recordWealthEvent,
+  getCurrentSpainDateIso,
+  upsertManualCashHistoryPoint,
+  deleteCashHistoryPoint
+} from './core/quant.js';
 import { parseOptionsTrackerXlsx, parseDividendsTrackerXlsx } from './core/xlsxParser.js';
 import { downloadXlsxFile } from './core/xlsxExport.js';
 import { buildChangeTrackWorkbookSheets } from './core/changeTracker.js';
@@ -58,7 +64,7 @@ import { bindDeclarativeTooltips, hideTooltip } from './components/tooltip.js';
 import { renderDashboardView, mountDashboardCharts } from './views/dashboard.js';
 import { renderEquitiesView, mountEquitiesCharts } from './views/equities.js';
 import { renderBitcoinView, mountBitcoinCharts } from './views/bitcoin.js';
-import { renderLiquidityView } from './views/liquidity.js';
+import { renderLiquidityView, mountLiquidityCharts } from './views/liquidity.js';
 import { renderOptionsView, mountOptionsCharts } from './views/options.js';
 import { renderDividendsView } from './views/dividends.js';
 import { renderModalHtml } from './components/modals.js';
@@ -350,6 +356,8 @@ export function initPatrimonioApp(mountNode) {
       mountEquitiesCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'bitcoin') {
       mountBitcoinCharts(mountNode, data, ui);
+    } else if (ui.activeTab === 'liquidity') {
+      mountLiquidityCharts(mountNode, data, ui);
     } else if (ui.activeTab === 'options') {
       mountOptionsCharts(mountNode, data, ui);
     }
@@ -1620,6 +1628,75 @@ export function initPatrimonioApp(mountNode) {
       return;
     }
 
+    if (action === 'set-liq-chart-mode') {
+      const mode = actionEl.getAttribute('data-mode');
+      if (mode === 'BOTH' || mode === 'CASH' || mode === 'PCT') {
+        hideTooltip();
+        store.updateUi((u) => {
+          u.liqChart = { ...(u.liqChart || {}), mode };
+        });
+      }
+      return;
+    }
+
+    if (action === 'set-liq-chart-scope') {
+      const scope = actionEl.getAttribute('data-scope');
+      if (scope === 'TOTAL' || scope === 'INVESTED') {
+        hideTooltip();
+        store.updateUi((u) => {
+          u.liqChart = { ...(u.liqChart || {}), scope };
+        });
+      }
+      return;
+    }
+
+    if (action === 'set-liq-chart-range') {
+      const range = actionEl.getAttribute('data-range') || 'ALL';
+      hideTooltip();
+      store.updateUi((u) => {
+        u.liqChart = { ...(u.liqChart || {}), range };
+      });
+      return;
+    }
+
+    if (action === 'toggle-liq-chart-collapse') {
+      hideTooltip();
+      store.updateUi((u) => {
+        const cur = u.liqChart || { mode: 'BOTH', scope: 'TOTAL', range: 'ALL', collapsed: false };
+        u.liqChart = { ...cur, collapsed: !cur.collapsed };
+      });
+      return;
+    }
+
+    if (action === 'open-cash-history-modal') {
+      store.updateUi((u) => {
+        u.modal = { type: 'CASH_HISTORY_ENTRY', date: getCurrentSpainDateIso() };
+      });
+      return;
+    }
+
+    if (action === 'delete-cash-history-point') {
+      const dt = actionEl.getAttribute('data-date');
+      if (!dt) return;
+      store.updateData(
+        (d) => {
+          deleteCashHistoryPoint(d, dt);
+        },
+        true,
+        {
+          skipWealthSnapshot: dt === getCurrentSpainDateIso(),
+          audit: {
+            category: 'Liquidez',
+            action: `Eliminar corte histórico (${formatDateEU(dt)})`,
+            detail: 'Eliminado del historial de efectivo',
+            source: 'Edición usuario'
+          }
+        }
+      );
+      store.showToast(`Corte histórico del ${formatDateEU(dt)} eliminado.`, 'info');
+      return;
+    }
+
     // Opciones
     if (action === 'toggle-opt-section') {
       hideTooltip();
@@ -2488,6 +2565,44 @@ export function initPatrimonioApp(mountNode) {
         u.modal = null;
         u.toast = { type: 'success', message: `Movimiento registrado en Evolución de la Cartera (${formatDateEU(date)}).` };
       });
+      return;
+    }
+
+    if (form.id === 'form-cash-history-entry') {
+      const date = String(fd.get('date') || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        store.showToast('Introduce una fecha válida (AAAA-MM-DD).', 'error');
+        return;
+      }
+      const cur = store.getData().meta?.displayCurrency || 'EUR';
+      const fx = Number(store.getData().meta?.usdToEur) || 0.92421;
+      const rawCash = Math.max(0, parseNumberFlexible(fd.get('cashAmount')));
+      const rawPortStr = String(fd.get('portfolioAmount') || '').trim();
+      const rawPort = rawPortStr ? Math.max(0, parseNumberFlexible(rawPortStr)) : null;
+      const note = String(fd.get('note') || '').trim();
+
+      const totalCashEur = convertCurrency(rawCash, cur, 'EUR', fx);
+      const portfolioEur = rawPort !== null && rawPort > 0 ? convertCurrency(rawPort, cur, 'EUR', fx) : null;
+
+      store.updateData(
+        (d) => {
+          upsertManualCashHistoryPoint(d, { date, totalCashEur, portfolioEur, note });
+        },
+        true,
+        {
+          skipWealthSnapshot: date === getCurrentSpainDateIso(),
+          audit: {
+            category: 'Liquidez',
+            action: `Corte histórico efectivo (${formatDateEU(date)})`,
+            detail: `${formatCurrencyEU(rawCash, cur)}${rawPort ? ` · Cartera ${formatCurrencyEU(rawPort, cur)}` : ''}${note ? ` · "${note}"` : ''}`,
+            source: 'Edición usuario'
+          }
+        }
+      );
+      store.updateUi((u) => {
+        u.modal = null;
+        u.toast = { type: 'success', message: `Corte histórico de efectivo guardado (${formatDateEU(date)}).` };
+      });
     }
   });
 
@@ -2505,6 +2620,7 @@ export function initPatrimonioApp(mountNode) {
       if (ui.activeTab === 'dashboard') mountDashboardCharts(mountNode, data, ui);
       else if (ui.activeTab === 'equities') mountEquitiesCharts(mountNode, data, ui);
       else if (ui.activeTab === 'bitcoin') mountBitcoinCharts(mountNode, data, ui);
+      else if (ui.activeTab === 'liquidity') mountLiquidityCharts(mountNode, data, ui);
       else if (ui.activeTab === 'options') mountOptionsCharts(mountNode, data, ui);
       if (ui.openDropdown) adjustOpenDropdownPosition();
     });

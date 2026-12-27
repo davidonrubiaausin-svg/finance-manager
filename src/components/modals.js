@@ -803,5 +803,98 @@ export function renderModalHtml(data, ui) {
     `;
   }
 
+  if (modal.type === 'CASH_HISTORY_ENTRY') {
+    const cur = data.meta?.displayCurrency || 'EUR';
+    const fx = Number(data.meta?.usdToEur) || 0.92421;
+    const saved = (Array.isArray(data.cashHistory) ? [...data.cashHistory] : [])
+      .filter((p) => p && p.date)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const defaultDate = modal.date || new Date().toISOString().slice(0, 10);
+
+    return `
+      <div class="ag-modal-backdrop" data-action="backdrop-close-modal">
+        <div class="ag-modal" style="max-width:540px">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h3 class="text-base font-semibold m-0">Registrar Corte Histórico de Efectivo</h3>
+              <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+                Añade o actualiza el efectivo (y opcionalmente el patrimonio total) en cualquier fecha pasada para enriquecer la comparativa histórica.
+              </p>
+            </div>
+            ${closeBtn}
+          </div>
+
+          <form id="form-cash-history-entry" class="space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Fecha *</label>
+                <input name="date" type="date" required class="ag-input w-full" value="${escapeAttr(defaultDate)}"/>
+              </div>
+              <div>
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Efectivo Total (${cur}) *</label>
+                <input name="cashAmount" type="text" required class="ag-input w-full tabular-nums" placeholder="Ej. 35.000,00"/>
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Patrimonio Total de Cartera (${cur}) — opcional</label>
+                <input name="portfolioAmount" type="text" class="ag-input w-full tabular-nums" placeholder="Si lo dejas vacío, se estimará para calcular el % s/ cartera"/>
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs mb-1" style="color:var(--ag-text-secondary)">Nota / Comentario (opcional)</label>
+                <input name="note" type="text" class="ag-input w-full" placeholder="Ej. Cierre mensual, entrada liquidez, venta posición..."/>
+              </div>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" class="ag-btn" data-action="close-modal">Cerrar</button>
+              <button type="submit" class="ag-btn ag-btn-primary">Guardar corte histórico</button>
+            </div>
+          </form>
+
+          ${
+            saved.length
+              ? `
+            <div class="mt-4 pt-3" style="border-top:1px solid var(--ag-border)">
+              <div class="text-xs font-semibold mb-2" style="color:var(--ag-text-secondary)">
+                Cortes guardados (${saved.length})
+              </div>
+              <div class="space-y-1.5" style="max-height:190px;overflow-y:auto">
+                ${saved
+                  .slice(0, 30)
+                  .map((p) => {
+                    const cVal = cur === 'USD' ? (Number(p.totalCashEur) || 0) / fx : Number(p.totalCashEur) || 0;
+                    const pVal = Number(p.portfolioEur) > 0 ? (cur === 'USD' ? Number(p.portfolioEur) / fx : Number(p.portfolioEur)) : null;
+                    const pct = pVal && pVal > 0 ? (cVal / pVal) * 100 : null;
+                    return `
+                      <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+                        <div class="min-w-0">
+                          <span class="font-semibold tabular-nums">${formatDateEU(p.date)}</span>
+                          <span class="ml-1.5 ag-badge ${p.manual ? 'ag-badge-info' : 'ag-badge-neutral'}">${p.manual ? 'Manual' : 'Auto'}</span>
+                          ${p.note ? `<span class="ml-1.5 truncate" style="color:var(--ag-text-muted)">${escapeAttr(p.note)}</span>` : ''}
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0 tabular-nums">
+                          <strong>${formatCurrencyEU(cVal, cur, 0)}</strong>
+                          ${pct !== null ? `<span style="color:#f59e0b">${formatNumberEU(pct, 1)} %</span>` : ''}
+                          <button
+                            type="button"
+                            class="ag-btn ag-btn-danger py-0.5 px-1.5 text-xs"
+                            data-action="delete-cash-history-point"
+                            data-date="${escapeAttr(p.date)}"
+                            title="Eliminar corte del ${formatDateEU(p.date)}"
+                          >✕</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+        </div>
+      </div>
+    `;
+  }
+
   return '';
 }

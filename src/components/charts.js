@@ -1335,4 +1335,348 @@ export function mountBitcoinHistoryChart(container, payload, options = {}, rootS
   });
 }
 
+/**
+ * 8) Gráfico de Evolución Histórica del Efectivo y Comparativa % sobre Cartera
+ * Soporta 3 modos: 'BOTH' (eje doble Efectivo + % s/ Cartera), 'CASH' (solo efectivo) y 'PCT' (solo % s/ cartera).
+ */
+export function mountCashEvolutionChart(container, cashSeries = {}, options = {}, rootShell) {
+  if (!container) return;
+  const points = cashSeries?.points || [];
+  const cur = cashSeries?.displayCurrency || 'EUR';
+  const summary = cashSeries?.summary || {};
+  const mode = options.mode === 'CASH' || options.mode === 'PCT' ? options.mode : 'BOTH';
+  const showCash = mode === 'BOTH' || mode === 'CASH';
+  const showPct = mode === 'BOTH' || mode === 'PCT';
+  const isInvestedScope = cashSeries?.scope === 'INVESTED';
+
+  const CASH_COLOR = '#22c58b';
+  const PCT_COLOR = '#f59e0b';
+
+  const width = Math.max(300, container.clientWidth || 760);
+  const height = 285;
+  const padL = mode === 'PCT' ? (width < 480 ? 48 : 54) : (width < 480 ? 60 : 80);
+  const padR = mode === 'BOTH' ? (width < 480 ? 44 : 54) : 16;
+  const padT = 18;
+  const padB = 30;
+  const plotW = Math.max(80, width - padL - padR);
+  const plotH = height - padT - padB;
+
+  const formatCashAxis = (v) => {
+    const sym = cur === 'USD' ? '$' : '€';
+    if (width < 480 && Math.abs(v) >= 1000) {
+      const dec = Math.abs(v) < 10000 ? 1 : 0;
+      return `${formatNumberEU(v / 1000, dec)}k ${sym}`;
+    }
+    return formatCurrencyEU(v, cur, 0);
+  };
+
+  if (!points.length) {
+    container.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ag-text-muted)">Sin datos de liquidez registrados todavía.</div>`;
+    return;
+  }
+
+  // Escala eje Efectivo
+  let minCash = points[0].cashDisplay;
+  let maxCash = points[0].cashDisplay;
+  points.forEach((pt) => {
+    if (pt.cashDisplay < minCash) minCash = pt.cashDisplay;
+    if (pt.cashDisplay > maxCash) maxCash = pt.cashDisplay;
+  });
+  const cashSpan = Math.max(maxCash * 0.12, maxCash - minCash, 500);
+  const cashMin = Math.max(0, minCash - cashSpan * 0.16);
+  const cashMax = maxCash + cashSpan * 0.16;
+
+  // Escala eje % sobre Cartera
+  let minPct = points[0].pctPortfolio;
+  let maxPct = points[0].pctPortfolio;
+  points.forEach((pt) => {
+    if (pt.pctPortfolio < minPct) minPct = pt.pctPortfolio;
+    if (pt.pctPortfolio > maxPct) maxPct = pt.pctPortfolio;
+  });
+  const pctSpan = Math.max(6, maxPct - minPct);
+  const pctMin = Math.max(0, Math.floor((minPct - pctSpan * 0.18) / 2) * 2);
+  const pctMaxRaw = Math.min(100, maxPct + pctSpan * 0.18);
+  const pctMax = Math.max(pctMin + 4, Math.min(100, Math.ceil(pctMaxRaw / 2) * 2));
+
+  const xOf = (idx) => padL + (points.length <= 1 ? plotW / 2 : (idx / (points.length - 1)) * plotW);
+  const yCashOf = (val) => padT + plotH - ((val - cashMin) / Math.max(1, cashMax - cashMin)) * plotH;
+  const yPctOf = (val) => padT + plotH - ((val - pctMin) / Math.max(0.1, pctMax - pctMin)) * plotH;
+
+  // Ticks Y (5 niveles)
+  const leftTicks = [];
+  const rightTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const ratio = i / 4;
+    const y = padT + plotH - ratio * plotH;
+    if (mode === 'PCT') {
+      const v = pctMin + (pctMax - pctMin) * ratio;
+      leftTicks.push({ label: formatPctEU(v, pctMax - pctMin < 10 ? 1 : 0), y });
+    } else {
+      const v = cashMin + (cashMax - cashMin) * ratio;
+      leftTicks.push({ label: formatCashAxis(v), y });
+    }
+    if (mode === 'BOTH') {
+      const vp = pctMin + (pctMax - pctMin) * ratio;
+      rightTicks.push({ label: formatPctEU(vp, pctMax - pctMin < 10 ? 1 : 0), y });
+    }
+  }
+
+  // Ticks eje X
+  const xTickCount = Math.min(points.length, width < 480 ? 4 : 6);
+  const xTicks = [];
+  const usedX = new Set();
+  for (let i = 0; i < xTickCount; i++) {
+    const idx = xTickCount <= 1 ? 0 : Math.round((i * (points.length - 1)) / (xTickCount - 1));
+    if (usedX.has(idx)) continue;
+    usedX.add(idx);
+    xTicks.push({ idx, x: xOf(idx), label: formatDateEU(points[idx].date) });
+  }
+
+  // Trazados
+  const cashPath = showCash
+    ? points.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yCashOf(pt.cashDisplay).toFixed(1)}`).join(' ')
+    : '';
+  const cashArea =
+    showCash && points.length > 1
+      ? `${cashPath} L${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  const pctPath = showPct
+    ? points.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yPctOf(pt.pctPortfolio).toFixed(1)}`).join(' ')
+    : '';
+  const pctArea =
+    mode === 'PCT' && points.length > 1
+      ? `${pctPath} L${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  // Línea de media histórica en modos individuales
+  let meanLineSvg = '';
+  if (points.length > 1 && mode === 'CASH' && Number.isFinite(summary.avgCashDisplay)) {
+    const my = yCashOf(summary.avgCashDisplay);
+    if (my >= padT + 4 && my <= padT + plotH - 4) {
+      meanLineSvg = `
+        <line x1="${padL}" y1="${my.toFixed(1)}" x2="${width - padR}" y2="${my.toFixed(1)}" stroke="#2b8ff3" stroke-dasharray="5 4" stroke-opacity="0.78" stroke-width="1.3"/>
+        <text x="${width - padR - 4}" y="${Math.max(padT + 11, my - 5).toFixed(1)}" text-anchor="end" font-size="11" fill="#2b8ff3" class="tabular-nums">Media hist.: ${formatCurrencyEU(summary.avgCashDisplay, cur, 0)}</text>
+      `;
+    }
+  } else if (points.length > 1 && mode === 'PCT' && Number.isFinite(summary.avgPct)) {
+    const my = yPctOf(summary.avgPct);
+    if (my >= padT + 4 && my <= padT + plotH - 4) {
+      meanLineSvg = `
+        <line x1="${padL}" y1="${my.toFixed(1)}" x2="${width - padR}" y2="${my.toFixed(1)}" stroke="#2b8ff3" stroke-dasharray="5 4" stroke-opacity="0.78" stroke-width="1.3"/>
+        <text x="${width - padR - 4}" y="${Math.max(padT + 11, my - 5).toFixed(1)}" text-anchor="end" font-size="11" fill="#2b8ff3" class="tabular-nums">Media hist.: ${formatPctEU(summary.avgPct, 1)}</text>
+      `;
+    }
+  }
+
+  // Marcadores de puntos únicos o fechas con movimientos/manuales
+  let markersSvg = '';
+  if (points.length === 1) {
+    const cx = xOf(0).toFixed(1);
+    if (showCash) {
+      markersSvg += `<circle cx="${cx}" cy="${yCashOf(points[0].cashDisplay).toFixed(1)}" r="5.5" fill="${CASH_COLOR}" stroke="var(--ag-surface)" stroke-width="2"/>`;
+    }
+    if (showPct) {
+      markersSvg += `<circle cx="${cx}" cy="${yPctOf(points[0].pctPortfolio).toFixed(1)}" r="5" fill="${PCT_COLOR}" stroke="var(--ag-surface)" stroke-width="2"/>`;
+    }
+  } else {
+    markersSvg = points
+      .map((pt, idx) => {
+        if (!pt.hasEvents && !pt.manual) return '';
+        const cx = xOf(idx).toFixed(1);
+        const cy = (showCash ? yCashOf(pt.cashDisplay) : yPctOf(pt.pctPortfolio)).toFixed(1);
+        const fill = pt.manual ? '#2b8ff3' : pt.deltaCashEur >= 0 ? CASH_COLOR : '#ef4444';
+        return `<circle cx="${cx}" cy="${cy}" r="3.6" fill="${fill}" stroke="var(--ag-surface)" stroke-width="1.4"/>`;
+      })
+      .join('');
+  }
+
+  const singlePointHintSvg =
+    points.length === 1
+      ? `<text x="${(padL + plotW / 2).toFixed(1)}" y="${(padT + 14).toFixed(1)}" text-anchor="middle" font-size="11" fill="var(--ag-text-muted)">Primer punto registrado (${formatDateEU(points[0].date)}) · Se añadirán cortes diarios automáticamente o pulsa "+ Registrar fecha"</text>`
+      : '';
+
+  container.innerHTML = `
+    <svg data-chart-interactive="true" viewBox="0 0 ${width} ${height}" class="w-full block select-none" style="overflow:visible">
+      ${leftTicks
+        .map(
+          (t) => `
+        <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${width - padR}" y2="${t.y.toFixed(1)}" stroke="var(--ag-grid-line)" stroke-width="1"/>
+        <text x="${padL - 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="${mode === 'BOTH' ? CASH_COLOR : 'var(--ag-text-muted)'}" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      ${rightTicks
+        .map(
+          (t) => `
+        <text x="${width - padR + 8}" y="${(t.y + 4).toFixed(1)}" text-anchor="start" font-size="11.5" fill="${PCT_COLOR}" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      ${meanLineSvg}
+      ${cashArea ? `<path d="${cashArea}" fill="${CASH_COLOR}" fill-opacity="${mode === 'BOTH' ? '0.11' : '0.15'}"></path>` : ''}
+      ${pctArea ? `<path d="${pctArea}" fill="${PCT_COLOR}" fill-opacity="0.14"></path>` : ''}
+      ${showCash && points.length > 1 ? `<path d="${cashPath}" fill="none" stroke="${CASH_COLOR}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>` : ''}
+      ${showPct && points.length > 1 ? `<path d="${pctPath}" fill="none" stroke="${PCT_COLOR}" stroke-width="${mode === 'BOTH' ? '2.1' : '2.4'}" ${mode === 'BOTH' ? 'stroke-dasharray="6 3"' : ''} stroke-linecap="round" stroke-linejoin="round"></path>` : ''}
+      ${markersSvg}
+      ${singlePointHintSvg}
+      ${xTicks
+        .map(
+          (t, i) => `
+        <text x="${t.x.toFixed(1)}" y="${height - 6}" text-anchor="${xTicks.length === 1 ? 'middle' : i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}" font-size="11.5" fill="var(--ag-text-muted)" class="tabular-nums">${t.label}</text>
+      `
+        )
+        .join('')}
+      <line class="ag-cash-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--ag-text-secondary)" stroke-width="1" stroke-dasharray="3 3" style="opacity:0"/>
+      <g class="ag-cash-dots"></g>
+      <rect class="ag-cash-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;touch-action:pan-y"/>
+    </svg>
+  `;
+
+  const svg = container.querySelector('svg');
+  const hit = svg.querySelector('.ag-cash-hit');
+  const cross = svg.querySelector('.ag-cash-cross');
+  const dotsG = svg.querySelector('.ag-cash-dots');
+
+  function updateHover(clientX, clientY) {
+    const rect = svg.getBoundingClientRect();
+    const scaleX = width / Math.max(1, rect.width);
+    const relX = (clientX - rect.left) * scaleX - padL;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
+    const idx = points.length <= 1 ? 0 : Math.round(ratio * (points.length - 1));
+    const pt = points[idx];
+    if (!pt) return;
+
+    const cx = xOf(idx);
+    cross.setAttribute('x1', cx.toFixed(1));
+    cross.setAttribute('x2', cx.toFixed(1));
+    cross.style.opacity = '0.75';
+
+    let dotsHtml = '';
+    if (showCash) {
+      dotsHtml += `<circle cx="${cx.toFixed(1)}" cy="${yCashOf(pt.cashDisplay).toFixed(1)}" r="4.8" fill="${CASH_COLOR}" stroke="var(--ag-surface)" stroke-width="1.8"/>`;
+    }
+    if (showPct) {
+      dotsHtml += `<circle cx="${cx.toFixed(1)}" cy="${yPctOf(pt.pctPortfolio).toFixed(1)}" r="4.6" fill="${PCT_COLOR}" stroke="var(--ag-surface)" stroke-width="1.8"/>`;
+    }
+    dotsG.innerHTML = dotsHtml;
+
+    const tag = pt.isToday
+      ? 'Hoy (en vivo)'
+      : pt.manual
+      ? 'Registro manual'
+      : pt.reconstructed
+      ? 'Reconstruido'
+      : 'Corte diario';
+
+    const cashDeltaColor = pt.cumDeltaCashDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+    const pctDeltaColor = pt.cumDeltaPctPp >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+    const prevDeltaHtml =
+      idx > 0 && Math.abs(pt.deltaCashDisplay) > 0.01
+        ? `<div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px;font-size:11px;color:var(--ag-text-secondary)">
+            <span>Var. vs corte anterior:</span>
+            <span class="tabular-nums" style="color:${pt.deltaCashDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">
+              ${formatCurrencyEU(pt.deltaCashDisplay, cur, 2, true)} (${formatPctEU(pt.deltaCashPct, 1, false, true)})
+            </span>
+          </div>`
+        : '';
+
+    const breakdownLines = [];
+    if (pt.personalCashEur > 0.01 && !isInvestedScope) {
+      breakdownLines.push(`
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
+          <span>Inversión / Personal excl.:</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.investedCashDisplay, cur, 0)} / ${formatCurrencyEU(pt.personalCashDisplay, cur, 0)}</span>
+        </div>
+      `);
+    }
+    if (pt.eurCashDisplay !== null && pt.usdCashDisplay !== null) {
+      breakdownLines.push(`
+        <div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px">
+          <span>Divisas (EUR / USD):</span>
+          <span class="tabular-nums">${formatCurrencyEU(pt.eurCashDisplay, cur, 0)} / ${formatCurrencyEU(pt.usdCashDisplay, cur, 0)}</span>
+        </div>
+      `);
+    }
+
+    const eventsHtml =
+      pt.events?.length || pt.note
+        ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px">
+            ${
+              pt.note
+                ? `<div style="color:var(--ag-text-secondary)">📝 ${escapeAttr(pt.note)}</div>`
+                : ''
+            }
+            ${(pt.events || [])
+              .map(
+                (ev) => `
+              <div style="display:flex;justify-content:space-between;gap:10px;margin-top:2px">
+                <span style="color:var(--ag-text-secondary)">${escapeAttr(ev.comment || ev.source || 'Movimiento')}</span>
+                <strong class="tabular-nums" style="color:${ev.deltaDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)'}">${formatCurrencyEU(ev.deltaDisplay, cur, 0, true)}</strong>
+              </div>
+            `
+              )
+              .join('')}
+          </div>`
+        : '';
+
+    const html = `
+      <div style="font-weight:600;border-bottom:1px solid var(--ag-border);padding-bottom:4px;margin-bottom:5px;display:flex;justify-content:space-between;gap:12px">
+        <span>${formatDateEU(pt.date)}</span>
+        <span style="color:var(--ag-text-muted);font-weight:500">${tag}</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:14px">
+        <span><span style="color:${CASH_COLOR}">●</span> ${isInvestedScope ? 'Efectivo Inversión:' : 'Efectivo Total:'}</span>
+        <strong class="tabular-nums">
+          ${formatCurrencyEU(pt.cashDisplay, cur, 2)}
+          ${idx > 0 ? `<span style="font-weight:500;margin-left:4px;color:${cashDeltaColor}">(${formatPctEU(pt.cumDeltaCashPct, 1, false, true)})</span>` : ''}
+        </strong>
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:14px;margin-top:3px">
+        <span><span style="color:${PCT_COLOR}">●</span> % s/ ${isInvestedScope ? 'Cap. Inversión' : 'Cartera'}:</span>
+        <strong class="tabular-nums">
+          ${formatPctEU(pt.pctPortfolio, 2)}
+          ${idx > 0 ? `<span style="font-weight:500;margin-left:4px;color:${pctDeltaColor}">(${pt.cumDeltaPctPp >= 0 ? '+' : ''}${formatNumberEU(pt.cumDeltaPctPp, 1)} pp)</span>` : ''}
+        </strong>
+      </div>
+      ${prevDeltaHtml}
+      <div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--ag-border);font-size:11px;color:var(--ag-text-secondary)">
+        <div style="display:flex;justify-content:space-between;gap:12px">
+          <span>${isInvestedScope ? 'Capital Inversión' : 'Patrimonio Total'}${pt.portfolioEstimated ? ' (est.)' : ''}:</span>
+          <strong class="tabular-nums">${formatCurrencyEU(pt.portfolioDisplay, cur, 0)}</strong>
+        </div>
+        ${breakdownLines.join('')}
+      </div>
+      ${eventsHtml}
+    `;
+    showTooltip(clientX, clientY, html, rootShell);
+  }
+
+  hit.addEventListener('mousemove', (e) => updateHover(e.clientX, e.clientY));
+  hit.addEventListener('mouseleave', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+  hit.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches?.[0]) updateHover(e.touches[0].clientX, e.touches[0].clientY);
+    },
+    { passive: true }
+  );
+  hit.addEventListener('touchend', () => {
+    cross.style.opacity = '0';
+    dotsG.innerHTML = '';
+    hideTooltip();
+  });
+}
+
 export { escapeAttr };

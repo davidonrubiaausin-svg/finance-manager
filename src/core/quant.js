@@ -1541,6 +1541,9 @@ export function syncTodayWealthSnapshot(data, refDateIso = null) {
   const gp = computeGlobalPortfolio(data);
   const roundedTotal = Math.round((Number(gp.netWorthEur) || 0) * 100) / 100;
 
+  // Registrar siempre la instantánea diaria de efectivo + % s/ cartera (sin tope 2027)
+  syncTodayCashSnapshot(data, todayIso, gp);
+
   if (todayIso < BENCHMARK_START_FLOOR) {
     if (data.meta) {
       data.meta.pre2027RefWorth = { date: todayIso, totalEur: roundedTotal };
@@ -1900,4 +1903,504 @@ export function computePortfolioWealthEvolutionSeries(data = {}, range = 'ALL', 
     totalDeltaPct: lastPt.cumDeltaPct || 0
   };
 }
+
+/**
+ * Registra o actualiza la instantánea diaria de efectivo (Liquidez Total, Inversión, Personal)
+ * junto con el Patrimonio Neto Total y Capital de Inversión (EUR) sin restricción de fecha 2027.
+ */
+export function syncTodayCashSnapshot(data, refDateIso = null, precomputedGp = null) {
+  if (!data) return null;
+  const todayIso = refDateIso || getCurrentSpainDateIso();
+  const gp = precomputedGp || computeGlobalPortfolio(data);
+
+  if (!Array.isArray(data.cashHistory)) data.cashHistory = [];
+
+  const totalCashEur = Math.round((Number(gp.liquidity?.totalEur) || 0) * 100) / 100;
+  const investedCashEur = Math.round((Number(gp.liquidity?.investedCashEur) || 0) * 100) / 100;
+  const personalCashEur = Math.round((Number(gp.liquidity?.personalCashEur) || 0) * 100) / 100;
+  const portfolioEur = Math.round((Number(gp.netWorthEur) || 0) * 100) / 100;
+  const investmentCapitalEur = Math.round((Number(gp.investmentCapitalEur) || 0) * 100) / 100;
+  const eurCashEur = Math.round((Number(gp.liquidity?.byCurrencyEur?.EUR) || 0) * 100) / 100;
+  const usdCashEur = Math.round((Number(gp.liquidity?.byCurrencyEur?.USD) || 0) * 100) / 100;
+
+  const idx = data.cashHistory.findIndex((p) => p && p.date === todayIso);
+  const existingNote = idx >= 0 && data.cashHistory[idx]?.note ? String(data.cashHistory[idx].note) : '';
+  const snap = {
+    date: todayIso,
+    totalCashEur,
+    investedCashEur,
+    personalCashEur,
+    portfolioEur,
+    investmentCapitalEur,
+    eurCashEur,
+    usdCashEur,
+    source: 'AUTO',
+    ...(existingNote ? { note: existingNote } : {})
+  };
+
+  if (idx >= 0) {
+    data.cashHistory[idx] = { ...data.cashHistory[idx], ...snap, manual: false };
+  } else {
+    data.cashHistory.push(snap);
+    data.cashHistory.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  }
+  return snap;
+}
+
+/**
+ * Inserta o actualiza manualmente un punto histórico de efectivo (y opcionalmente patrimonio total) en cashHistory.
+ */
+export function upsertManualCashHistoryPoint(
+  data,
+  { date, totalCashEur, portfolioEur = null, note = '' } = {}
+) {
+  if (!data || !date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) return null;
+  if (!Array.isArray(data.cashHistory)) data.cashHistory = [];
+
+  const cleanCash = Math.max(0, Math.round((Number(totalCashEur) || 0) * 100) / 100);
+  const cleanPort =
+    portfolioEur !== null && portfolioEur !== undefined && portfolioEur !== '' && Number.isFinite(Number(portfolioEur)) && Number(portfolioEur) > 0
+      ? Math.round(Number(portfolioEur) * 100) / 100
+      : null;
+  const cleanNote = String(note || '').trim();
+
+  const entry = {
+    date: String(date),
+    totalCashEur: cleanCash,
+    investedCashEur: cleanCash,
+    personalCashEur: 0,
+    portfolioEur: cleanPort,
+    investmentCapitalEur: cleanPort,
+    manual: true,
+    source: 'MANUAL',
+    ...(cleanNote ? { note: cleanNote } : {})
+  };
+
+  const idx = data.cashHistory.findIndex((p) => p && p.date === entry.date);
+  if (idx >= 0) {
+    data.cashHistory[idx] = { ...data.cashHistory[idx], ...entry };
+  } else {
+    data.cashHistory.push(entry);
+    data.cashHistory.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  }
+  return entry;
+}
+
+/**
+ * Elimina un punto concreto de cashHistory por fecha.
+ */
+export function deleteCashHistoryPoint(data, date) {
+  if (!data || !Array.isArray(data.cashHistory) || !date) return false;
+  const before = data.cashHistory.length;
+  data.cashHistory = data.cashHistory.filter((p) => p && p.date !== date);
+  return data.cashHistory.length !== before;
+}
+
+function shiftIsoDateDays(isoDate, deltaDays) {
+  const [y, m, d] = String(isoDate).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Construye la serie histórica completa de evolución del efectivo y su porcentaje sobre la cartera
+ * "desde que se tiene registro", combinando:
+ * 1) Instantáneas diarias persistidas en data.cashHistory (automáticas y manuales)
+ * 2) Instantáneas históricas en data.wealthHistory (con liquidityEur)
+ * 3) Reconstrucción retroactiva desde data.wealthEvents de liquidez anteriores al primer corte guardado
+ * 4) Valor en vivo actual para el día de hoy
+ */
+export function computeCashEvolutionSeries(data = {}, options = {}) {
+  const todayIso = options.refDateIso || getCurrentSpainDateIso();
+  const range = String(options.range || 'ALL').toUpperCase();
+  const scope = String(options.scope || 'TOTAL').toUpperCase() === 'INVESTED' ? 'INVESTED' : 'TOTAL';
+  const displayCurrency = data.meta?.displayCurrency || 'EUR';
+  const usdToEur = Number(data.meta?.usdToEur) || 0.92421;
+
+  const gp = computeGlobalPortfolio(data);
+  const liveTotalCashEur = Math.max(0, Number(gp.liquidity?.totalEur) || 0);
+  const liveInvestedCashEur = Math.max(0, Number(gp.liquidity?.investedCashEur) || 0);
+  const livePersonalCashEur = Math.max(0, Number(gp.liquidity?.personalCashEur) || 0);
+  const livePortfolioEur = Math.max(0, Number(gp.netWorthEur) || 0);
+  const liveInvCapEur = Math.max(0, Number(gp.investmentCapitalEur) || 0);
+  const liveEurCashEur = Math.max(0, Number(gp.liquidity?.byCurrencyEur?.EUR) || 0);
+  const liveUsdCashEur = Math.max(0, Number(gp.liquidity?.byCurrencyEur?.USD) || 0);
+
+  // Recoger eventos de liquidez para adjuntarlos al tooltip y reconstruir fechas previas
+  const liquidityEvents = (Array.isArray(data.wealthEvents) ? data.wealthEvents : [])
+    .filter(
+      (ev) =>
+        ev &&
+        ev.date &&
+        /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date)) &&
+        ev.date <= todayIso &&
+        (/^Liquidez/i.test(String(ev.source || '')) || ev.type === 'CASH_IN' || ev.type === 'CASH_OUT')
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const eventsByDate = new Map();
+  liquidityEvents.forEach((ev) => {
+    if (!eventsByDate.has(ev.date)) eventsByDate.set(ev.date, []);
+    eventsByDate.get(ev.date).push(ev);
+  });
+
+  const pointMap = new Map();
+
+  // 1) Cargar data.wealthHistory con liquidityEur como base histórica
+  const wHist = (Array.isArray(data.wealthHistory) ? data.wealthHistory : [])
+    .filter((p) => p && p.date && p.date <= todayIso && Number.isFinite(Number(p.liquidityEur)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  wHist.forEach((p) => {
+    const cEur = Math.max(0, Number(p.liquidityEur) || 0);
+    const pEur = Number.isFinite(Number(p.totalEur)) && Number(p.totalEur) > 0 ? Number(p.totalEur) : null;
+    pointMap.set(p.date, {
+      date: p.date,
+      totalCashEur: cEur,
+      investedCashEur: cEur,
+      personalCashEur: 0,
+      portfolioEur: pEur,
+      investmentCapitalEur: pEur,
+      eurCashEur: null,
+      usdCashEur: null,
+      manual: false,
+      reconstructed: false,
+      note: ''
+    });
+  });
+
+  // 2) Sobrescribir / enriquecer con data.cashHistory (tiene prioridad y desglose inversión/personal)
+  const cHist = (Array.isArray(data.cashHistory) ? data.cashHistory : [])
+    .filter((p) => p && p.date && p.date <= todayIso && Number.isFinite(Number(p.totalCashEur)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  cHist.forEach((p) => {
+    const existing = pointMap.get(p.date);
+    const totalCashEur = Math.max(0, Number(p.totalCashEur) || 0);
+    const hasSplit = Number.isFinite(Number(p.investedCashEur)) && Number.isFinite(Number(p.personalCashEur));
+    const investedCashEur = hasSplit ? Math.max(0, Number(p.investedCashEur)) : totalCashEur;
+    const personalCashEur = hasSplit ? Math.max(0, Number(p.personalCashEur)) : 0;
+    const portfolioEur =
+      Number.isFinite(Number(p.portfolioEur)) && Number(p.portfolioEur) > 0
+        ? Number(p.portfolioEur)
+        : existing?.portfolioEur ?? null;
+    const investmentCapitalEur =
+      Number.isFinite(Number(p.investmentCapitalEur)) && Number(p.investmentCapitalEur) > 0
+        ? Number(p.investmentCapitalEur)
+        : portfolioEur;
+
+    pointMap.set(p.date, {
+      date: p.date,
+      totalCashEur,
+      investedCashEur,
+      personalCashEur,
+      portfolioEur,
+      investmentCapitalEur,
+      eurCashEur: Number.isFinite(Number(p.eurCashEur)) ? Number(p.eurCashEur) : null,
+      usdCashEur: Number.isFinite(Number(p.usdCashEur)) ? Number(p.usdCashEur) : null,
+      manual: Boolean(p.manual),
+      reconstructed: false,
+      note: String(p.note || '').trim()
+    });
+  });
+
+  // 3) Asegurar el punto en vivo de hoy
+  const existingToday = pointMap.get(todayIso);
+  pointMap.set(todayIso, {
+    date: todayIso,
+    totalCashEur: liveTotalCashEur,
+    investedCashEur: liveInvestedCashEur,
+    personalCashEur: livePersonalCashEur,
+    portfolioEur: livePortfolioEur,
+    investmentCapitalEur: liveInvCapEur,
+    eurCashEur: liveEurCashEur,
+    usdCashEur: liveUsdCashEur,
+    manual: false,
+    reconstructed: false,
+    isToday: true,
+    note: existingToday?.note || ''
+  });
+
+  // 4) Reconstrucción retroactiva desde wealthEvents anteriores al primer corte guardado
+  const recordedDates = Array.from(pointMap.keys()).sort();
+  const earliestRecordedDate = recordedDates[0] || todayIso;
+  const anchor = pointMap.get(earliestRecordedDate);
+
+  const priorEventDates = Array.from(eventsByDate.keys())
+    .filter((d) => d < earliestRecordedDate)
+    .sort()
+    .reverse();
+
+  if (priorEventDates.length > 0 && anchor) {
+    let runningCash = anchor.totalCashEur;
+    let runningPort = anchor.portfolioEur !== null ? anchor.portfolioEur : livePortfolioEur;
+    let earliestNetDelta = 0;
+
+    priorEventDates.forEach((d, idx) => {
+      const dayEvs = eventsByDate.get(d) || [];
+      const dayNetDelta = dayEvs.reduce((acc, ev) => acc + (Number(ev.deltaEur) || 0), 0);
+      if (idx === priorEventDates.length - 1) earliestNetDelta = dayNetDelta;
+
+      pointMap.set(d, {
+        date: d,
+        totalCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+        investedCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+        personalCashEur: 0,
+        portfolioEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+        investmentCapitalEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+        eurCashEur: null,
+        usdCashEur: null,
+        manual: false,
+        reconstructed: true,
+        note: ''
+      });
+
+      runningCash = Math.max(0, runningCash - dayNetDelta);
+      runningPort = Math.max(runningCash, runningPort - dayNetDelta);
+    });
+
+    if (Math.abs(earliestNetDelta) > 0.01) {
+      const firstEvDate = priorEventDates[priorEventDates.length - 1];
+      const baseDate = shiftIsoDateDays(firstEvDate, -1);
+      if (!pointMap.has(baseDate)) {
+        pointMap.set(baseDate, {
+          date: baseDate,
+          totalCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+          investedCashEur: Math.max(0, Math.round(runningCash * 100) / 100),
+          personalCashEur: 0,
+          portfolioEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+          investmentCapitalEur: Math.max(runningCash, Math.round(runningPort * 100) / 100),
+          eurCashEur: null,
+          usdCashEur: null,
+          manual: false,
+          reconstructed: true,
+          note: 'Saldo previo reconstruido'
+        });
+      }
+    }
+  }
+
+  let rawTimeline = Array.from(pointMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  // Rellenar portfolioEur si algún punto manual no lo especificó (interpolación lineal o vecino más cercano)
+  rawTimeline.forEach((pt, idx) => {
+    if (pt.portfolioEur !== null && pt.portfolioEur > 0) {
+      pt.portfolioEstimated = false;
+      return;
+    }
+    let prevValid = null;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (rawTimeline[i].portfolioEur !== null && rawTimeline[i].portfolioEur > 0) {
+        prevValid = rawTimeline[i];
+        break;
+      }
+    }
+    let nextValid = null;
+    for (let i = idx + 1; i < rawTimeline.length; i++) {
+      if (rawTimeline[i].portfolioEur !== null && rawTimeline[i].portfolioEur > 0) {
+        nextValid = rawTimeline[i];
+        break;
+      }
+    }
+    let est = livePortfolioEur;
+    if (prevValid && nextValid) {
+      const t0 = isoDateToUtcDayNum(prevValid.date);
+      const t1 = isoDateToUtcDayNum(nextValid.date);
+      const tx = isoDateToUtcDayNum(pt.date);
+      const alpha = t1 > t0 ? (tx - t0) / (t1 - t0) : 0.5;
+      est = prevValid.portfolioEur + (nextValid.portfolioEur - prevValid.portfolioEur) * alpha;
+    } else if (nextValid) {
+      est = nextValid.portfolioEur;
+    } else if (prevValid) {
+      est = prevValid.portfolioEur;
+    }
+    pt.portfolioEur = Math.max(pt.totalCashEur, Math.round(est * 100) / 100);
+    pt.investmentCapitalEur = pt.portfolioEur;
+    pt.portfolioEstimated = true;
+  });
+
+  // Aplicar filtro de rango temporal
+  let sliced = rawTimeline;
+  if (rawTimeline.length > 1 && range !== 'ALL') {
+    const endIso = rawTimeline[rawTimeline.length - 1].date;
+    const [ey, em, ed] = endIso.split('-').map(Number);
+    const endObj = new Date(Date.UTC(ey, em - 1, ed));
+    let cutoffIso = rawTimeline[0].date;
+
+    if (range === '1M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 1);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '3M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 3);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '6M') {
+      const d = new Date(endObj);
+      d.setUTCMonth(d.getUTCMonth() - 6);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === 'YTD') {
+      cutoffIso = `${ey}-01-01`;
+    } else if (range === '1A') {
+      const d = new Date(endObj);
+      d.setUTCFullYear(d.getUTCFullYear() - 1);
+      cutoffIso = d.toISOString().slice(0, 10);
+    } else if (range === '3A') {
+      const d = new Date(endObj);
+      d.setUTCFullYear(d.getUTCFullYear() - 3);
+      cutoffIso = d.toISOString().slice(0, 10);
+    }
+
+    const filtered = rawTimeline.filter((p) => p.date >= cutoffIso);
+    if (filtered.length >= 1) sliced = filtered;
+  }
+
+  // Construir puntos finales con métricas derivadas
+  let reconstructedCount = 0;
+  let manualCount = 0;
+
+  const firstCashEur = sliced.length
+    ? (scope === 'INVESTED' ? sliced[0].investedCashEur : sliced[0].totalCashEur)
+    : 0;
+  const firstCashDisplay = convertCurrency(firstCashEur, 'EUR', displayCurrency, usdToEur);
+  const firstPortEur = sliced.length
+    ? (scope === 'INVESTED' ? sliced[0].investmentCapitalEur : sliced[0].portfolioEur)
+    : 0;
+  const firstPct = firstPortEur > 0 ? (firstCashEur / firstPortEur) * 100 : 0;
+
+  const points = sliced.map((pt, idx) => {
+    const prev = idx > 0 ? sliced[idx - 1] : null;
+    const cashEur = scope === 'INVESTED' ? pt.investedCashEur : pt.totalCashEur;
+    const portfolioEur = scope === 'INVESTED' ? pt.investmentCapitalEur : pt.portfolioEur;
+    const prevCashEur = prev ? (scope === 'INVESTED' ? prev.investedCashEur : prev.totalCashEur) : cashEur;
+    const prevPortEur = prev ? (scope === 'INVESTED' ? prev.investmentCapitalEur : prev.portfolioEur) : portfolioEur;
+
+    const cashDisplay = convertCurrency(cashEur, 'EUR', displayCurrency, usdToEur);
+    const portfolioDisplay = convertCurrency(portfolioEur, 'EUR', displayCurrency, usdToEur);
+    const prevCashDisplay = convertCurrency(prevCashEur, 'EUR', displayCurrency, usdToEur);
+
+    const pctPortfolio = portfolioEur > 0 ? (cashEur / portfolioEur) * 100 : 0;
+    const prevPctPortfolio = prevPortEur > 0 ? (prevCashEur / prevPortEur) * 100 : pctPortfolio;
+
+    const deltaCashEur = prev ? cashEur - prevCashEur : 0;
+    const deltaCashDisplay = prev ? cashDisplay - prevCashDisplay : 0;
+    const deltaCashPct = prev && prevCashEur > 0 ? (deltaCashEur / prevCashEur) * 100 : 0;
+
+    const cumDeltaCashEur = cashEur - firstCashEur;
+    const cumDeltaCashDisplay = cashDisplay - firstCashDisplay;
+    const cumDeltaCashPct = firstCashEur > 0 ? (cumDeltaCashEur / firstCashEur) * 100 : 0;
+
+    const deltaPctPp = prev ? pctPortfolio - prevPctPortfolio : 0;
+    const cumDeltaPctPp = pctPortfolio - firstPct;
+
+    const dayEvents = (eventsByDate.get(pt.date) || []).map((ev) => ({
+      ...ev,
+      deltaDisplay: convertCurrency(Number(ev.deltaEur) || 0, 'EUR', displayCurrency, usdToEur)
+    }));
+
+    if (pt.reconstructed) reconstructedCount += 1;
+    if (pt.manual) manualCount += 1;
+
+    return {
+      date: pt.date,
+      cashEur,
+      cashDisplay,
+      totalCashEur: pt.totalCashEur,
+      investedCashEur: pt.investedCashEur,
+      personalCashEur: pt.personalCashEur,
+      investedCashDisplay: convertCurrency(pt.investedCashEur, 'EUR', displayCurrency, usdToEur),
+      personalCashDisplay: convertCurrency(pt.personalCashEur, 'EUR', displayCurrency, usdToEur),
+      portfolioEur,
+      portfolioDisplay,
+      pctPortfolio,
+      eurCashDisplay: pt.eurCashEur !== null ? convertCurrency(pt.eurCashEur, 'EUR', displayCurrency, usdToEur) : null,
+      usdCashDisplay: pt.usdCashEur !== null ? convertCurrency(pt.usdCashEur, 'EUR', displayCurrency, usdToEur) : null,
+      deltaCashEur,
+      deltaCashDisplay,
+      deltaCashPct,
+      cumDeltaCashEur,
+      cumDeltaCashDisplay,
+      cumDeltaCashPct,
+      deltaPctPp,
+      cumDeltaPctPp,
+      events: dayEvents,
+      hasEvents: dayEvents.length > 0,
+      note: pt.note || '',
+      manual: Boolean(pt.manual),
+      reconstructed: Boolean(pt.reconstructed),
+      portfolioEstimated: Boolean(pt.portfolioEstimated),
+      isToday: Boolean(pt.isToday)
+    };
+  });
+
+  // Estadísticas resumen sobre el rango visible
+  let sumCash = 0;
+  let sumPct = 0;
+  let minCashDisplay = Infinity;
+  let minCashDate = null;
+  let maxCashDisplay = -Infinity;
+  let maxCashDate = null;
+  let minPct = Infinity;
+  let minPctDate = null;
+  let maxPct = -Infinity;
+  let maxPctDate = null;
+
+  points.forEach((pt) => {
+    sumCash += pt.cashDisplay;
+    sumPct += pt.pctPortfolio;
+    if (pt.cashDisplay < minCashDisplay) {
+      minCashDisplay = pt.cashDisplay;
+      minCashDate = pt.date;
+    }
+    if (pt.cashDisplay > maxCashDisplay) {
+      maxCashDisplay = pt.cashDisplay;
+      maxCashDate = pt.date;
+    }
+    if (pt.pctPortfolio < minPct) {
+      minPct = pt.pctPortfolio;
+      minPctDate = pt.date;
+    }
+    if (pt.pctPortfolio > maxPct) {
+      maxPct = pt.pctPortfolio;
+      maxPctDate = pt.date;
+    }
+  });
+
+  const count = points.length;
+  const lastPt = count > 0 ? points[count - 1] : null;
+  const firstPt = count > 0 ? points[0] : null;
+
+  return {
+    points,
+    totalRecordedCount: rawTimeline.length,
+    reconstructedCount,
+    manualCount,
+    scope,
+    range,
+    displayCurrency,
+    hasExcludedCash: livePersonalCashEur > 0.01,
+    startDate: firstPt?.date || todayIso,
+    endDate: lastPt?.date || todayIso,
+    summary: {
+      currentCashDisplay: lastPt?.cashDisplay || 0,
+      startCashDisplay: firstPt?.cashDisplay || 0,
+      deltaCashDisplay: lastPt?.cumDeltaCashDisplay || 0,
+      deltaCashPct: lastPt?.cumDeltaCashPct || 0,
+      avgCashDisplay: count > 0 ? sumCash / count : 0,
+      minCashDisplay: Number.isFinite(minCashDisplay) ? minCashDisplay : 0,
+      minCashDate,
+      maxCashDisplay: Number.isFinite(maxCashDisplay) ? maxCashDisplay : 0,
+      maxCashDate,
+      currentPct: lastPt?.pctPortfolio || 0,
+      startPct: firstPt?.pctPortfolio || 0,
+      deltaPctPp: lastPt?.cumDeltaPctPp || 0,
+      avgPct: count > 0 ? sumPct / count : 0,
+      minPct: Number.isFinite(minPct) ? minPct : 0,
+      minPctDate,
+      maxPct: Number.isFinite(maxPct) ? maxPct : 0,
+      maxPctDate
+    }
+  };
+}
+
 

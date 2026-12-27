@@ -100,6 +100,7 @@ function buildInitialData() {
   base.dividends.visibleColumns = [...DEFAULT_DIVIDENDS_VISIBLE_COLS];
   base.dividends.mobileView = false;
   base.wealthHistory = [];
+  base.cashHistory = [];
   base.wealthEvents = [];
   base.changeLog = [];
   applyLocalOfficialQuotesToEquities(base);
@@ -147,12 +148,13 @@ function loadPersistedData() {
         visibleColumns: parsed.dividends?.visibleColumns?.length ? parsed.dividends.visibleColumns : fresh.dividends.visibleColumns
       },
       wealthHistory: Array.isArray(parsed.wealthHistory) ? [...parsed.wealthHistory] : [],
+      cashHistory: Array.isArray(parsed.cashHistory) ? [...parsed.cashHistory] : [],
       wealthEvents: Array.isArray(parsed.wealthEvents) ? [...parsed.wealthEvents] : [],
       changeLog: Array.isArray(parsed.changeLog) ? [...parsed.changeLog] : []
     };
     ensureRetroactiveChangeLog(merged);
     applyLocalOfficialQuotesToEquities(merged);
-    if (merged.meta?.hasUserChanges || merged.wealthHistory.length > 0) {
+    if (merged.meta?.hasUserChanges || merged.wealthHistory.length > 0 || merged.cashHistory.length > 0) {
       syncTodayWealthSnapshot(merged);
     }
     return merged;
@@ -206,6 +208,12 @@ export function createStore() {
       error: null
     },
     liqSort: { key: 'valueEur', dir: 'desc' },
+    liqChart: {
+      mode: 'BOTH', // 'BOTH' | 'CASH' | 'PCT'
+      scope: 'TOTAL', // 'TOTAL' | 'INVESTED'
+      range: 'ALL', // '1M' | '3M' | '6M' | 'YTD' | '1A' | '3A' | 'ALL'
+      collapsed: false
+    },
     optSort: { key: null, dir: 'asc' },
     divSort: { key: null, dir: 'asc' },
     eqQuoteSyncing: false,
@@ -304,7 +312,7 @@ export function createStore() {
           });
         }
       }
-      if (!options.skipWealthSnapshot && (isUserMutation || data.meta?.hasUserChanges || data.wealthHistory?.length > 0)) {
+      if (!options.skipWealthSnapshot && (isUserMutation || data.meta?.hasUserChanges || data.wealthHistory?.length > 0 || data.cashHistory?.length > 0)) {
         syncTodayWealthSnapshot(data);
       }
       if (shouldPersist) persist();
@@ -426,6 +434,7 @@ export function createStore() {
           undoHistory: []
         },
         wealthHistory: Array.isArray(jsonObj.wealthHistory) ? [...jsonObj.wealthHistory] : [],
+        cashHistory: Array.isArray(jsonObj.cashHistory) ? [...jsonObj.cashHistory] : [],
         wealthEvents: Array.isArray(jsonObj.wealthEvents) ? [...jsonObj.wealthEvents] : [],
         changeLog: Array.isArray(jsonObj.changeLog) ? [...jsonObj.changeLog] : []
       };

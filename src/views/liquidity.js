@@ -1,12 +1,23 @@
 // Pestaña 4: Liquidez (desglose por cuenta/bróker y divisa, 100% manual e independiente de opciones, sin Saldo Original, encabezados ordenables, Undo 5 pasos y confirmación al eliminar)
 import {
   formatCurrencyEU,
+  formatNumberEU,
   formatPctEU,
   formatDateEU,
   convertCurrency
 } from '../core/formatters.js';
-import { computeGlobalPortfolio } from '../core/quant.js';
-import { DISTRIBUTION_PALETTE, escapeAttr } from '../components/charts.js';
+import { computeGlobalPortfolio, computeCashEvolutionSeries } from '../core/quant.js';
+import { DISTRIBUTION_PALETTE, escapeAttr, mountCashEvolutionChart } from '../components/charts.js';
+
+const CASH_CHART_RANGES = [
+  { id: '1M', label: '1M' },
+  { id: '3M', label: '3M' },
+  { id: '6M', label: '6M' },
+  { id: 'YTD', label: 'YTD' },
+  { id: '1A', label: '1A' },
+  { id: '3A', label: '3A' },
+  { id: 'ALL', label: 'Todo' }
+];
 
 function getLiquiditySortCols(displayCur) {
   return [
@@ -71,6 +82,14 @@ export function renderLiquidityView(data, ui = {}) {
   const liq = gp.liquidity;
 
   const liqSort = ui.liqSort || { key: 'valueEur', dir: 'desc' };
+  const chartUi = ui.liqChart || { mode: 'BOTH', scope: 'TOTAL', range: 'ALL', collapsed: false };
+  const chartMode = chartUi.mode === 'CASH' || chartUi.mode === 'PCT' ? chartUi.mode : 'BOTH';
+  const chartScope = chartUi.scope === 'INVESTED' && liq.personalCashEur > 0.01 ? 'INVESTED' : 'TOTAL';
+  const chartRange = chartUi.range || 'ALL';
+  const cashSeries = computeCashEvolutionSeries(data, { range: chartRange, scope: chartScope });
+  const cSum = cashSeries.summary;
+  const isInvestedScope = chartScope === 'INVESTED';
+
   const undoHistory = Array.isArray(data.liquidityConfig?.undoHistory) ? data.liquidityConfig.undoHistory : [];
   const undoCount = undoHistory.length;
   const lastUndoLabel = undoCount > 0 ? undoHistory[undoCount - 1].label : '';
@@ -99,6 +118,9 @@ export function renderLiquidityView(data, ui = {}) {
 
   const cols = getLiquiditySortCols(cur);
   const sortedAccounts = sortLiquidityAccounts(liq.accounts, liqSort);
+
+  const deltaCashColor = cSum.deltaCashDisplay >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
+  const deltaPpColor = cSum.deltaPctPp >= 0 ? 'var(--ag-positive)' : 'var(--ag-negative)';
 
   return `
     <div class="space-y-5">
@@ -147,6 +169,136 @@ export function renderLiquidityView(data, ui = {}) {
             Renta pasiva anual est.: ${formatCurrencyEU(liq.totalDisplay * (liq.weightedApy / 100), cur)}
           </div>
         </div>
+      </div>
+
+      <!-- Gráfico de Evolución Histórica del Efectivo y % sobre Cartera -->
+      <div class="ag-card" id="liq-cash-evolution-card">
+        <div class="flex flex-wrap items-start justify-between gap-3 ${chartUi.collapsed ? '' : 'mb-3'}">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-base font-semibold m-0">Evolución del Efectivo y % sobre Cartera</h2>
+              <span class="ag-badge ag-badge-info">Desde ${formatDateEU(cashSeries.startDate)}</span>
+              <span class="ag-badge ag-badge-neutral">${cashSeries.points.length} ${cashSeries.points.length === 1 ? 'corte' : 'cortes'}</span>
+            </div>
+            <p class="text-xs m-0 mt-0.5" style="color:var(--ag-text-muted)">
+              Evolución del efectivo acumulado y comparativa histórica de su peso porcentual sobre ${isInvestedScope ? 'el Capital de Inversión' : 'tu Patrimonio Neto Total'}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${
+              !chartUi.collapsed
+                ? `
+                  <div class="ag-seg-group" role="group" aria-label="Modo de visualización efectivo">
+                    <button type="button" class="ag-seg-btn ${chartMode === 'BOTH' ? 'active' : ''}" data-action="set-liq-chart-mode" data-mode="BOTH">Ambos</button>
+                    <button type="button" class="ag-seg-btn ${chartMode === 'CASH' ? 'active' : ''}" data-action="set-liq-chart-mode" data-mode="CASH">Efectivo (${cur})</button>
+                    <button type="button" class="ag-seg-btn ${chartMode === 'PCT' ? 'active' : ''}" data-action="set-liq-chart-mode" data-mode="PCT">% s/ Cartera</button>
+                  </div>
+                  ${
+                    cashSeries.hasExcludedCash
+                      ? `
+                        <div class="ag-seg-group" role="group" aria-label="Base de cálculo liquidez">
+                          <button type="button" class="ag-seg-btn ${!isInvestedScope ? 'active' : ''}" data-action="set-liq-chart-scope" data-scope="TOTAL" title="Toda la liquidez frente al Patrimonio Neto Total">Total</button>
+                          <button type="button" class="ag-seg-btn ${isInvestedScope ? 'active' : ''}" data-action="set-liq-chart-scope" data-scope="INVESTED" title="Solo liquidez de inversión/colateral frente al Capital de Inversión">Inversión</button>
+                        </div>
+                      `
+                      : ''
+                  }
+                  <button
+                    type="button"
+                    class="ag-btn py-1 px-2.5 text-xs"
+                    data-action="open-cash-history-modal"
+                    title="Añadir o editar un corte histórico de efectivo para fechas pasadas"
+                  >
+                    + Registrar fecha
+                  </button>
+                `
+                : ''
+            }
+            <button
+              type="button"
+              class="ag-btn py-1 px-2.5 text-xs shrink-0"
+              data-action="toggle-liq-chart-collapse"
+              aria-expanded="${chartUi.collapsed ? 'false' : 'true'}"
+              title="${chartUi.collapsed ? 'Expandir gráfica' : 'Contraer gráfica'}"
+            >
+              <span>${chartUi.collapsed ? '▾ Expandir' : '▴ Contraer'}</span>
+            </button>
+          </div>
+        </div>
+
+        ${
+          chartUi.collapsed
+            ? ''
+            : `
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex flex-wrap items-center gap-3 text-xs" style="color:var(--ag-text-secondary)">
+              ${
+                chartMode !== 'PCT'
+                  ? `<span class="inline-flex items-center gap-1.5"><span style="width:9px;height:9px;border-radius:999px;background:#22c58b;display:inline-block"></span><span>${isInvestedScope ? 'Efectivo Inversión' : 'Efectivo Total'} (${cur})</span></span>`
+                  : ''
+              }
+              ${
+                chartMode !== 'CASH'
+                  ? `<span class="inline-flex items-center gap-1.5"><span style="width:14px;height:2px;background:#f59e0b;display:inline-block;${chartMode === 'BOTH' ? 'border-top:2px dashed #f59e0b;background:transparent' : ''}"></span><span>% s/ ${isInvestedScope ? 'Cap. Inversión' : 'Cartera'}</span></span>`
+                  : ''
+              }
+            </div>
+            <div class="ag-seg-group" role="group" aria-label="Rango temporal efectivo">
+              ${CASH_CHART_RANGES.map(
+                (r) => `
+                <button type="button" class="ag-seg-btn ${chartRange === r.id ? 'active' : ''}" data-action="set-liq-chart-range" data-range="${r.id}">
+                  ${r.label}
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 mb-3">
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">${isInvestedScope ? 'Efectivo Inversión Actual' : 'Efectivo Actual'}</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5">
+                <strong class="text-sm tabular-nums">${formatCurrencyEU(cSum.currentCashDisplay, cur, 0)}</strong>
+                ${
+                  cashSeries.points.length > 1
+                    ? `<span class="tabular-nums font-semibold" style="color:${deltaCashColor}">${formatCurrencyEU(cSum.deltaCashDisplay, cur, 0, true)} (${formatPctEU(cSum.deltaCashPct, 1, false, true)})</span>`
+                    : `<span style="color:var(--ag-text-muted)">Inicio registro</span>`
+                }
+              </div>
+            </div>
+
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">Peso Actual s/ ${isInvestedScope ? 'Cap. Inversión' : 'Cartera'}</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5">
+                <strong class="text-sm tabular-nums" style="color:#f59e0b">${formatPctEU(cSum.currentPct, 2)}</strong>
+                ${
+                  cashSeries.points.length > 1
+                    ? `<span class="tabular-nums font-semibold" style="color:${deltaPpColor}">${cSum.deltaPctPp >= 0 ? '+' : ''}${formatNumberEU(cSum.deltaPctPp, 1)} pp</span>`
+                    : `<span style="color:var(--ag-text-muted)">vs inicio</span>`
+                }
+              </div>
+            </div>
+
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">Media Histórica (${chartRange === 'ALL' ? 'Todo' : chartRange})</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5">
+                <strong class="text-sm tabular-nums">${formatPctEU(cSum.avgPct, 1)}</strong>
+                <span class="tabular-nums" style="color:var(--ag-text-secondary)">${formatCurrencyEU(cSum.avgCashDisplay, cur, 0)}</span>
+              </div>
+            </div>
+
+            <div class="px-3 py-2 rounded-lg text-xs" style="background:var(--ag-surface-2);border:1px solid var(--ag-border)">
+              <div style="color:var(--ag-text-muted)">Rango Histórico (% / Efectivo)</div>
+              <div class="flex items-baseline justify-between gap-2 mt-0.5 tabular-nums">
+                <strong>${formatPctEU(cSum.minPct, 1)} – ${formatPctEU(cSum.maxPct, 1)}</strong>
+                <span style="color:var(--ag-text-secondary)">${formatCurrencyEU(cSum.minCashDisplay, cur, 0)} – ${formatCurrencyEU(cSum.maxCashDisplay, cur, 0)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="liquidity-cash-chart" class="w-full"></div>
+        `
+        }
       </div>
 
       <!-- Aviso de Gestión Manual Independiente de Opciones -->
@@ -332,3 +484,20 @@ export function renderLiquidityView(data, ui = {}) {
     </div>
   `;
 }
+
+export function mountLiquidityCharts(rootShell, data, ui = {}) {
+  const chartUi = ui.liqChart || { mode: 'BOTH', scope: 'TOTAL', range: 'ALL', collapsed: false };
+  if (chartUi.collapsed) return;
+
+  const container = rootShell.querySelector('#liquidity-cash-chart');
+  if (!container) return;
+
+  const mode = chartUi.mode === 'CASH' || chartUi.mode === 'PCT' ? chartUi.mode : 'BOTH';
+  const gp = computeGlobalPortfolio(data);
+  const scope = chartUi.scope === 'INVESTED' && (gp.liquidity?.personalCashEur || 0) > 0.01 ? 'INVESTED' : 'TOTAL';
+  const range = chartUi.range || 'ALL';
+
+  const cashSeries = computeCashEvolutionSeries(data, { range, scope });
+  mountCashEvolutionChart(container, cashSeries, { mode }, rootShell);
+}
+
