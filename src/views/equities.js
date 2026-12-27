@@ -474,6 +474,16 @@ export function renderEquitiesView(data, ui) {
             </div>
 
             <button type="button" class="ag-btn" data-action="export-equities-csv">Exportar CSV</button>
+            <button
+              type="button"
+              class="ag-btn"
+              data-action="export-movements-xlsx"
+              data-scope="EQUITIES"
+              title="Descargar Excel (.xlsx) con el histórico detallado de movimientos y lotes de Acciones"
+              style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
+            >
+              <span>📥 Histórico mov. (.xlsx)</span>
+            </button>
             <label class="ag-btn cursor-pointer">
               <span>Importar CSV</span>
               <input type="file" accept=".csv,text/csv" class="hidden" data-action="import-equities-csv"/>

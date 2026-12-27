@@ -376,6 +376,16 @@ export function renderLiquidityView(data, ui = {}) {
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button type="button" class="ag-btn" data-action="export-liquidity-csv">Exportar CSV</button>
+            <button
+              type="button"
+              class="ag-btn"
+              data-action="export-movements-xlsx"
+              data-scope="LIQUIDITY"
+              title="Descargar Excel (.xlsx) con el histórico detallado de movimientos de Liquidez y evolución diaria del efectivo (% s/ cartera)"
+              style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
+            >
+              <span>📥 Histórico mov. (.xlsx)</span>
+            </button>
             <button type="button" class="ag-btn ag-btn-primary" data-action="open-cash-modal">
               + Añadir cuenta / bróker
             </button>

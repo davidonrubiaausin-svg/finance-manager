@@ -1,4 +1,6 @@
 // Registro persistente de cambios de cartera + historial retroactivo de versiones de la app desde su subida inicial
+import { formatDateEU, convertCurrency } from './formatters.js';
+import { computeGlobalPortfolio, computeCashEvolutionSeries } from './quant.js';
 
 export const MAX_CHANGE_LOG_ENTRIES = 500;
 
@@ -6,6 +8,22 @@ export const MAX_CHANGE_LOG_ENTRIES = 500;
  * Historial retroactivo completo de evoluciones desplegadas en la app desde la subida inicial a GitHub.
  */
 export const APP_RELEASE_HISTORY = [
+  {
+    version: '2026.12.27.2',
+    dateCet: '27/12/2026 19:30 CET',
+    commit: 'pendiente',
+    area: 'Todas las pestañas · Histórico Detallado Excel',
+    summary: 'Botón para descargar el histórico detallado de movimientos (.xlsx) de Acciones, Bitcoin y Liquidez en todas las pestañas',
+    details: 'Añadido botón "Histórico mov. (.xlsx)" en las 6 pestañas y en el menú Datos JSON/CSV. Acciones descarga movimientos y lotes; Bitcoin descarga operaciones con saldo acumulado, WAC, P&L realizado y auditoría; Liquidez descarga movimientos de efectivo y evolución diaria con % s/ cartera; Resumen Global, Opciones, Dividendos y el menú global descargan el libro completo unificado.'
+  },
+  {
+    version: '2026.12.27.1',
+    dateCet: '27/12/2026 11:21 CET',
+    commit: 'c73cc4d',
+    area: 'Liquidez · Evolución Histórica del Efectivo',
+    summary: 'Nuevo gráfico interactivo de evolución del efectivo y comparativa % sobre cartera',
+    details: 'Registro diario automático en data.cashHistory sin tope 2027, reconstrucción retroactiva desde wealthEvents, doble eje Efectivo / % s/ Cartera, filtro Total vs Inversión, rangos 1M–Todo y modal para registrar cortes históricos manuales.'
+  },
   {
     version: '2026.12.17.1',
     dateCet: '17/12/2026 13:15 CET',
@@ -325,3 +343,319 @@ export function buildChangeTrackWorkbookSheets(data, gdriveCfg = null) {
     }
   ];
 }
+
+function roundNum(val, decimals = 2) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '';
+  const f = Math.pow(10, decimals);
+  return Math.round(n * f) / f;
+}
+
+function buildEquitiesMovementSheets(data, logItems, gp, fx) {
+  const eqLogs = logItems.filter((item) => item.category === 'Acciones');
+  const movRows = eqLogs.length
+    ? eqLogs.map((item) => [
+        formatMadridDateTime(item.ts),
+        item.action || '—',
+        item.detail || '',
+        item.source || 'Usuario'
+      ])
+    : [['—', 'Sin movimientos registrados aún en el log', 'A partir de cada alta, compra adicional, edición o eliminación quedará registrada aquí.', 'Sistema']];
+
+  const lotRows = [];
+  (gp.equities?.sortedPositions || []).forEach((pos) => {
+    const curPrice = Number(pos.currentPrice) > 0 && pos.quoteStatus !== 'PENDING'
+      ? Number(pos.currentPrice)
+      : Number(pos.avgPrice) || 0;
+    const lots = Array.isArray(pos.lots) && pos.lots.length
+      ? pos.lots
+      : [{ date: pos.purchaseDate, pre2027: pos.pre2027, shares: pos.shares, price: pos.avgPrice, currency: pos.currency, broker: pos.broker }];
+
+    lots.forEach((lot, idx) => {
+      const lotCur = (lot.currency || pos.currency || 'EUR').toUpperCase();
+      const qty = Number(lot.shares) || 0;
+      const buyPrice = Number(lot.price) || 0;
+      const costLocal = qty * buyPrice;
+      const costEur = convertCurrency(costLocal, lotCur, 'EUR', fx);
+      const valLocal = qty * convertCurrency(curPrice, pos.currency || 'EUR', lotCur, fx);
+      const valEur = convertCurrency(qty * curPrice, pos.currency || 'EUR', 'EUR', fx);
+      const pnlEur = valEur - costEur;
+      const pnlPct = costEur > 0 ? (pnlEur / costEur) * 100 : 0;
+
+      lotRows.push([
+        lot.pre2027 || !lot.date ? 'Anterior a 2027' : formatDateEU(lot.date),
+        pos.ticker || '',
+        pos.name || '',
+        pos.sector || '',
+        lot.broker || pos.broker || '',
+        idx + 1,
+        roundNum(qty, 4),
+        lotCur,
+        roundNum(buyPrice, 4),
+        roundNum(costLocal, 2),
+        roundNum(costEur, 2),
+        roundNum(curPrice, 4),
+        roundNum(valLocal, 2),
+        roundNum(valEur, 2),
+        roundNum(pnlEur, 2),
+        roundNum(pnlPct, 2)
+      ]);
+    });
+  });
+
+  if (!lotRows.length) {
+    lotRows.push(['—', 'Sin posiciones en cartera', '', '', '', '', '', '', '', '', '', '', '', '', '', '']);
+  }
+
+  return [
+    {
+      name: 'Movimientos Acciones',
+      headers: ['Fecha / Hora (Madrid)', 'Movimiento / Acción', 'Detalle completo', 'Origen'],
+      rows: movRows
+    },
+    {
+      name: 'Lotes Acciones',
+      headers: [
+        'Fecha Compra',
+        'Ticker',
+        'Empresa',
+        'Sector',
+        'Bróker',
+        'Nº Lote',
+        'Acciones',
+        'Divisa',
+        'Precio Compra',
+        'Coste Local',
+        'Coste EUR',
+        'Precio Actual',
+        'Valor Actual Local',
+        'Valor Actual EUR',
+        'P&L No Realiz. EUR',
+        'P&L %'
+      ],
+      rows: lotRows
+    }
+  ];
+}
+
+function buildBitcoinMovementSheets(data, logItems, gp, fx, includeAuditSheet = false) {
+  const btcLogs = logItems.filter((item) => item.category === 'Bitcoin');
+  const txs = gp.bitcoin?.transactions || [];
+  const spotEur = Number(gp.bitcoin?.spotEur) || 0;
+
+  const txRows = txs.length
+    ? txs.map((tx) => {
+        const isSell = (tx.type || 'BUY').toUpperCase() === 'SELL';
+        const qty = Number(tx.amountBtc) || 0;
+        const curValEur = isSell ? '' : roundNum(qty * spotEur, 2);
+        return [
+          tx.pre2027 || !tx.date ? 'Anterior a 2027' : formatDateEU(tx.date),
+          isSell ? 'Venta' : 'Compra',
+          tx.custody || '—',
+          (tx.currency || 'EUR').toUpperCase(),
+          roundNum(qty, 8),
+          roundNum(Number(tx.unitPrice) || 0, 2),
+          roundNum(Number(tx.grossLocal) || 0, 2),
+          roundNum(Number(tx.grossEur) || 0, 2),
+          roundNum(Number(tx.fee) || 0, 4),
+          roundNum(Number(tx.feeEur) || 0, 2),
+          roundNum(Number(tx.runningBtcAfter) || 0, 8),
+          roundNum(Number(tx.avgCostAfterEur) || 0, 2),
+          isSell ? roundNum(Number(tx.txRealizedEur) || 0, 2) : '',
+          curValEur,
+          tx.notes || ''
+        ];
+      })
+    : [['—', 'Sin operaciones BTC', '', '', '', '', '', '', '', '', '', '', '', '', '']];
+
+  const sheets = [
+    {
+      name: 'Movimientos Bitcoin',
+      headers: [
+        'Fecha',
+        'Tipo',
+        'Custodia / Bróker',
+        'Divisa',
+        'Cantidad BTC',
+        'Precio Unitario',
+        'Importe Local',
+        'Importe EUR',
+        'Comisión Local',
+        'Comisión EUR',
+        'Saldo BTC Acum.',
+        'Coste Medio WAC EUR',
+        'P&L Realizado EUR',
+        'Valor Actual EUR',
+        'Notas'
+      ],
+      rows: txRows
+    }
+  ];
+
+  if (includeAuditSheet) {
+    const auditRows = btcLogs.length
+      ? btcLogs.map((item) => [
+          formatMadridDateTime(item.ts),
+          item.action || '—',
+          item.detail || '',
+          item.source || 'Usuario'
+        ])
+      : [['—', 'Sin eventos de auditoría registrados en Bitcoin', '', 'Sistema']];
+    sheets.push({
+      name: 'Auditoría Bitcoin',
+      headers: ['Fecha / Hora (Madrid)', 'Acción', 'Detalle', 'Origen'],
+      rows: auditRows
+    });
+  }
+
+  return sheets;
+}
+
+function buildLiquidityMovementSheets(data, logItems, fx) {
+  const displayCur = data.meta?.displayCurrency || 'EUR';
+  const liqEvents = (Array.isArray(data.wealthEvents) ? data.wealthEvents : [])
+    .filter(
+      (ev) =>
+        ev &&
+        ev.date &&
+        (/^Liquidez/i.test(String(ev.source || '')) || ev.type === 'CASH_IN' || ev.type === 'CASH_OUT')
+    )
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const liqLogs = logItems.filter((item) => item.category === 'Liquidez');
+
+  const combinedMovRows = [];
+  liqEvents.forEach((ev) => {
+    const deltaEur = Number(ev.deltaEur) || 0;
+    const typeLabel = ev.type === 'CASH_OUT' || deltaEur < 0 ? 'Salida / Ajuste -' : ev.type === 'CASH_IN' || deltaEur > 0 ? 'Entrada / Ajuste +' : 'Comentario / Hito';
+    combinedMovRows.push({
+      sortKey: `${ev.date}T23:59:59`,
+      row: [
+        formatDateEU(ev.date),
+        typeLabel,
+        ev.source || 'Liquidez',
+        roundNum(deltaEur, 2),
+        roundNum(convertCurrency(deltaEur, 'EUR', displayCur, fx), 2),
+        ev.comment || '',
+        'Evento Liquidez'
+      ]
+    });
+  });
+
+  liqLogs.forEach((item) => {
+    combinedMovRows.push({
+      sortKey: item.ts || '',
+      row: [
+        formatMadridDateTime(item.ts),
+        'Registro / Edición',
+        item.action || 'Liquidez',
+        '',
+        '',
+        item.detail || '',
+        item.source || 'Auditoría'
+      ]
+    });
+  });
+
+  combinedMovRows.sort((a, b) => String(b.sortKey).localeCompare(String(a.sortKey)));
+
+  const movRows = combinedMovRows.length
+    ? combinedMovRows.map((x) => x.row)
+    : [['—', 'Sin movimientos registrados en Liquidez', '', '', '', 'Los ajustes manuales y altas/bajas de cuentas se registran automáticamente aquí.', 'Sistema']];
+
+  const cashSeries = computeCashEvolutionSeries(data, { range: 'ALL', scope: 'TOTAL' });
+  const histRows = (cashSeries.points || []).length
+    ? cashSeries.points.map((pt) => [
+        formatDateEU(pt.date),
+        roundNum(pt.totalCashEur, 2),
+        roundNum(pt.investedCashEur, 2),
+        roundNum(pt.personalCashEur, 2),
+        roundNum(pt.portfolioEur, 2),
+        roundNum(pt.pctPortfolio, 2),
+        roundNum(pt.deltaCashEur, 2),
+        roundNum(pt.deltaCashPct, 2),
+        pt.isToday ? 'Hoy (en vivo)' : pt.manual ? 'Manual' : pt.reconstructed ? 'Reconstruido' : 'Auto diario',
+        pt.note || (pt.events?.length ? pt.events.map((e) => e.comment || e.source).filter(Boolean).join(' | ') : '')
+      ])
+    : [['—', '', '', '', '', '', '', '', 'Sin cortes', '']];
+
+  return [
+    {
+      name: 'Movimientos Liquidez',
+      headers: [
+        'Fecha / Hora',
+        'Tipo',
+        'Cuenta / Acción',
+        'Variación EUR',
+        `Variación ${displayCur}`,
+        'Detalle / Comentario',
+        'Origen'
+      ],
+      rows: movRows
+    },
+    {
+      name: 'Histórico Efectivo',
+      headers: [
+        'Fecha',
+        'Efectivo Total EUR',
+        'Efectivo Inversión EUR',
+        'Liquidez Personal EUR',
+        'Patrimonio Total EUR',
+        '% s/ Cartera',
+        'Var. Efectivo EUR',
+        'Var. Efectivo %',
+        'Origen',
+        'Notas'
+      ],
+      rows: histRows
+    }
+  ];
+}
+
+/**
+ * Construye las hojas Excel (.xlsx) del histórico detallado de movimientos de Acciones, Bitcoin y Liquidez.
+ * scope: 'ALL' | 'EQUITIES' | 'BITCOIN' | 'LIQUIDITY'
+ */
+export function buildDetailedMovementsWorkbookSheets(data, scope = 'ALL') {
+  ensureRetroactiveChangeLog(data);
+  const normScope = String(scope || 'ALL').toUpperCase();
+  const fx = Number(data?.meta?.usdToEur) || 0.92421;
+  const gp = computeGlobalPortfolio(data || {});
+  const logItems = [...(data?.changeLog || [])].sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0));
+
+  if (normScope === 'EQUITIES') {
+    return buildEquitiesMovementSheets(data, logItems, gp, fx);
+  }
+  if (normScope === 'BITCOIN') {
+    return buildBitcoinMovementSheets(data, logItems, gp, fx, true);
+  }
+  if (normScope === 'LIQUIDITY') {
+    return buildLiquidityMovementSheets(data, logItems, fx);
+  }
+
+  // 'ALL': Libro completo con Acciones + Bitcoin + Liquidez + Resumen Auditoría
+  const auditFiltered = logItems.filter(
+    (item) => item.category === 'Acciones' || item.category === 'Bitcoin' || item.category === 'Liquidez'
+  );
+  const auditRows = auditFiltered.length
+    ? auditFiltered.map((item) => [
+        formatMadridDateTime(item.ts),
+        item.category || 'General',
+        item.action || '—',
+        item.detail || '',
+        item.source || 'Usuario'
+      ])
+    : [['—', '—', 'Sin movimientos registrados todavía en Acciones, Bitcoin o Liquidez', '', 'Sistema']];
+
+  return [
+    ...buildEquitiesMovementSheets(data, logItems, gp, fx),
+    ...buildBitcoinMovementSheets(data, logItems, gp, fx, false),
+    ...buildLiquidityMovementSheets(data, logItems, fx),
+    {
+      name: 'Auditoría Unificada',
+      headers: ['Fecha / Hora (Madrid)', 'Pestaña', 'Movimiento / Acción', 'Detalle', 'Origen'],
+      rows: auditRows
+    }
+  ];
+}
+

@@ -351,6 +351,16 @@ export function renderOptionsView(data, ui) {
             <option value="FLAT_21" ${irpfMode === 'FLAT_21' ? 'selected' : ''}>IRPF: Tipo fijo (21%)</option>
           </select>
           <button type="button" class="ag-btn" data-action="export-options-csv">Exportar vista CSV</button>
+          <button
+            type="button"
+            class="ag-btn"
+            data-action="export-movements-xlsx"
+            data-scope="ALL"
+            title="Descargar Excel (.xlsx) con el histórico detallado de movimientos de Acciones, Bitcoin y Liquidez"
+            style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
+          >
+            <span>📥 Histórico mov. (.xlsx)</span>
+          </button>
           <label class="ag-btn ag-btn-primary cursor-pointer">
             <span>Subir Excel ("Tracker Options")</span>
             <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden" data-action="upload-options-xlsx"/>

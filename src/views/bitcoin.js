@@ -355,8 +355,18 @@ export function renderBitcoinView(data, ui = {}) {
               Registra nuevas compras o ventas · Haz clic en cualquier encabezado para ordenar ascendente o descendente
             </p>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <button type="button" class="ag-btn" data-action="export-btc-csv">Exportar CSV</button>
+            <button
+              type="button"
+              class="ag-btn"
+              data-action="export-movements-xlsx"
+              data-scope="BITCOIN"
+              title="Descargar Excel (.xlsx) con el histórico detallado de compras, ventas, saldo acumulado y auditoría de Bitcoin"
+              style="border-color:var(--ag-positive);background:var(--ag-positive-soft);color:var(--ag-text)"
+            >
+              <span>📥 Histórico mov. (.xlsx)</span>
+            </button>
             <button type="button" class="ag-btn ag-btn-primary" data-action="open-btc-tx-modal">
               + Registrar Compra / Venta
             </button>

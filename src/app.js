@@ -1,5 +1,5 @@
 // Controlador principal de la aplicación Patrimonial Cuantitativa
-const APP_BUILD_VERSION = '2026.12.27.1';
+const APP_BUILD_VERSION = '2026.12.27.2';
 import {
   createStore,
   DEFAULT_OPTIONS_VISIBLE_COLS,
@@ -37,7 +37,10 @@ import {
 } from './core/quant.js';
 import { parseOptionsTrackerXlsx, parseDividendsTrackerXlsx } from './core/xlsxParser.js';
 import { downloadXlsxFile } from './core/xlsxExport.js';
-import { buildChangeTrackWorkbookSheets } from './core/changeTracker.js';
+import {
+  buildChangeTrackWorkbookSheets,
+  buildDetailedMovementsWorkbookSheets
+} from './core/changeTracker.js';
 import {
   exportToJsonFile,
   downloadTextFile,
@@ -278,6 +281,9 @@ export function initPatrimonioApp(mountNode) {
                       </button>
                       <button type="button" class="ag-btn w-full justify-start text-xs" data-action="export-full-json">
                         Exportar patrimonio completo (.json)
+                      </button>
+                      <button type="button" class="ag-btn w-full justify-start text-xs" data-action="export-movements-xlsx" data-scope="ALL">
+                        📥 Histórico movimientos (.xlsx)
                       </button>
                       <label class="ag-btn w-full justify-start text-xs cursor-pointer">
                         <span>Importar patrimonio completo (.json)</span>
@@ -1159,6 +1165,30 @@ export function initPatrimonioApp(mountNode) {
       const todayIso = new Date().toISOString().slice(0, 10);
       downloadXlsxFile(`finance_manager_track_cambios_${todayIso}.xlsx`, sheets);
       store.showToast('Excel (.xlsx) con el track de cambios descargado.');
+      return;
+    }
+
+    if (action === 'export-movements-xlsx') {
+      const scope = (actionEl.getAttribute('data-scope') || 'ALL').toUpperCase();
+      const sheets = buildDetailedMovementsWorkbookSheets(store.getData(), scope);
+      const todayIso = getCurrentSpainDateIso();
+      const fileMap = {
+        EQUITIES: `finance_manager_movimientos_acciones_${todayIso}.xlsx`,
+        BITCOIN: `finance_manager_movimientos_bitcoin_${todayIso}.xlsx`,
+        LIQUIDITY: `finance_manager_movimientos_liquidez_${todayIso}.xlsx`,
+        ALL: `finance_manager_historico_movimientos_${todayIso}.xlsx`
+      };
+      const labelMap = {
+        EQUITIES: 'Histórico detallado de Acciones (.xlsx) descargado.',
+        BITCOIN: 'Histórico detallado de Bitcoin (.xlsx) descargado.',
+        LIQUIDITY: 'Histórico detallado de Liquidez (.xlsx) descargado.',
+        ALL: 'Histórico detallado de Acciones, Bitcoin y Liquidez (.xlsx) descargado.'
+      };
+      downloadXlsxFile(fileMap[scope] || fileMap.ALL, sheets);
+      store.updateUi((u) => {
+        u.openDropdown = null;
+        u.toast = { type: 'success', message: labelMap[scope] || labelMap.ALL, ts: Date.now() };
+      });
       return;
     }
 
