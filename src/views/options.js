@@ -771,7 +771,7 @@ export function renderOptionsView(data, ui) {
             </div>
           </div>
 
-          <div class="ag-table-wrap">
+          <div class="ag-table-wrap ag-table-sticky">
             <table class="ag-table">
               <thead>
                 <tr>
